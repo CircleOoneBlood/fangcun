@@ -1,0 +1,9 @@
+{
+  "productName": "Fangcun",
+  "bundle": {
+    "resources": {
+      "runtime/": "runtime/",
+      "../../scripts/fangcun.cmd": "scripts/fangcun.cmd"
+    }
+  }
+}

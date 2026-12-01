@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Run the CLI with the Python environment belonging to this installation."""
+import os
+from pathlib import Path
+import sys
+
+root = Path(__file__).resolve().parents[1]
+candidates = (['runtime/python.exe', '.venv/Scripts/python.exe'] if os.name == 'nt'
+              else ['runtime/bin/python3', '.venv/bin/python'])
+python = next((str(root / path) for path in candidates if (root / path).is_file()), sys.executable)
+env = {**os.environ, 'PYTHONPATH': str(root / 'server/src')}
+os.execve(python, [python, '-m', 'fangcun_server.cli', *sys.argv[1:]], env)

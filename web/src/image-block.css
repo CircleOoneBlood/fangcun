@@ -1,0 +1,79 @@
+.image-insert-dialog {
+  width: 420px;
+  padding: 20px;
+}
+.image-insert-dialog .dialog-heading {
+  align-items: center;
+  margin-bottom: 14px;
+}
+.image-insert-dialog .dialog-heading h2 { font-size: 16px; }
+.image-insert-dialog .dialog-heading > .chrome-icon { margin: 0; }
+.image-drop-area {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 146px;
+  padding: 16px;
+  border: 1px dashed #cdd7cf;
+  border-radius: 9px;
+  background: #fafbf9;
+  color: #435248;
+  font-size: 13px;
+}
+.image-drop-area:hover, .image-drop-area.is-over {
+  border-color: #789681;
+  background: #f0f5f0;
+}
+.image-drop-area small { color: #68756b; font-size: 12px; }
+.image-drop-area kbd { font: inherit; font-weight: 500; }
+.image-drop-area.has-picture {
+  border-style: solid;
+  padding: 8px;
+}
+.image-drop-area img {
+  display: block;
+  max-width: 100%;
+  max-height: min(320px, 45vh);
+  object-fit: contain;
+}
+.image-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+}
+.image-dialog-footer > span { color: #68756b; font-size: 12px; }
+.image-insert-submit {
+  padding: 7px 14px;
+  border-radius: 6px;
+  background: #e7eee6;
+  color: #2e5237;
+  font-size: 13px;
+}
+.image-insert-submit:hover:not(:disabled) { background: #dce9db; }
+
+.image-content.academic-figure{margin:0;padding:0;gap:0;border-radius:inherit}.figure-image{flex:1;min-height:0;min-width:0;display:flex;align-items:center;justify-content:center}.image-content .figure-image>img{width:100%;height:100%;object-fit:contain}.figure-caption{padding:5px 8px 6px;display:flex;align-items:baseline;justify-content:center;gap:10px;flex-shrink:0;min-width:0;margin:0 5px;line-height:1.65;color:#7c8795;font-family:Georgia,"Noto Serif CJK SC","Songti SC","STSong",serif;font-size:12px;letter-spacing:.1px}.figure-caption .figure-label{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-size:12px;line-height:1.65;color:#617086;white-space:nowrap;flex-shrink:0}.figure-caption .figure-description{font:inherit;color:inherit;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}.figure-caption input,.figure-caption textarea{border:0;border-radius:3px;background:transparent;padding:1px 0;box-shadow:none;margin:0;outline:none}.figure-caption textarea{flex:1;resize:none;min-height:21px;max-height:66px;scrollbar-width:thin}.figure-caption input:focus,.figure-caption textarea:focus{box-shadow:0 1px #99b8dd}.figure-caption input::placeholder,.figure-caption textarea::placeholder{color:#b5bfcb}.image-content.academic-figure:has(.figure-description:focus){cursor:text}
+
+.figure-caption{font-size:13px;line-height:1.65;color:#647386;gap:9px;text-align:center;align-items:flex-start}.figure-caption .figure-label{font-size:13px;line-height:1.65;color:#53677f;padding-top:1px}.figure-caption .figure-description{text-align:center;max-width:calc(100% - 85px)}.figure-caption textarea{flex:0 1 auto;max-height:72px}.figure-caption input::placeholder,.figure-caption textarea::placeholder{color:#98a8bb}
+
+.figure-caption{gap:5px}.figure-caption .figure-description{max-width:calc(100% - 70px)}
+
+/* Clear monochrome figure labels. */
+.figure-caption{font-size:13px;color:#414141;font-weight:500}.figure-caption .figure-label{color:#383838;font-weight:500}.figure-caption input::placeholder,.figure-caption textarea::placeholder{color:#858585}.figure-caption input:focus,.figure-caption textarea:focus{box-shadow:0 1px #aaa}
+
+.block-image .image-preview-trigger{width:100%;padding:0;border:0;cursor:zoom-in;background:transparent}
+.block-image>.resize-se{bottom:0;right:0;width:18px;height:18px}
+dialog.image-viewer{position:fixed;inset:0;margin:auto;width:100vw;height:100vh;max-width:none;max-height:none;padding:24px;border:0;background:transparent}
+dialog.image-viewer[open]{display:grid;place-items:center}
+.image-viewer::backdrop{background:rgb(14 18 20 / 88%)}
+.image-viewer img{max-width:100%;max-height:calc(100vh - 48px);object-fit:contain}
+.image-viewer button{position:absolute;right:12px;top:12px;width:36px;height:36px;border-radius:50%;background:#fff;color:#222;font-size:24px}
+
+/* In every renderer the bitmap supplies its intrinsic height at the grid width. */
+.block-image .image-content.academic-figure{display:block;height:auto}
+.block-image .academic-figure .figure-image{display:block;width:100%;height:auto}
+.block-image .academic-figure .figure-image>img{display:block;width:100%;height:auto}

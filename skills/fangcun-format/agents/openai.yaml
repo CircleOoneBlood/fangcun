@@ -1,0 +1,4 @@
+interface:
+  display_name: "方寸 · 整理笔记"
+  short_description: "定位方寸笔记和幻灯片，把草稿、提纲或故事梗概整理成可继续编辑的内容"
+  default_prompt: "使用 $fangcun-format，把下面的提纲扩写成笔记并存到方寸里最合适的一页。"

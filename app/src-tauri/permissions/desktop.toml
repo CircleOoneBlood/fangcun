@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "desktop-lifecycle"
+description = "Allow the local Fangcun frontend to report readiness and finish a saved close."
+commands.allow = ["frontend_ready", "close_application", "close_failed", "open_link"]
+
+[[permission]]
+identifier = "clipboard-read-image"
+description = "Allow the Fangcun main window to read an image when the user pastes."
+commands.allow = ["read_clipboard_image"]

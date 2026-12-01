@@ -1,0 +1,108 @@
+/* Google Slides reference: numbered previews, no repeated title underneath. */
+.editor-sidebar .slide-list {
+  padding: 16px 20px 28px 8px;
+  background: #f8faf9;
+}
+
+.slide-entry {
+  margin-bottom: 14px;
+}
+
+.slide-button {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 0;
+  width: 100%;
+  align-items: start;
+  border-radius: 12px;
+  outline-offset: 3px !important;
+}
+
+.slide-number {
+  padding: 2px 7px 0 0;
+  text-align: right;
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: #464b48;
+}
+
+.slide-thumbnail {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 8 / 5;
+  border: 1px solid #cdd3d0;
+  border-radius: 13px;
+  background: #fff;
+  box-shadow: none;
+}
+
+.slide-button:hover .slide-thumbnail {
+  border-color: #9daaa2;
+  box-shadow: 0 2px 6px #263d2d06;
+}
+
+.slide-entry.is-selected .slide-thumbnail,
+.slide-entry.is-selected .slide-button:hover .slide-thumbnail {
+  border-color: #2861e7;
+  box-shadow: 0 0 0 1px #2861e7;
+}
+
+/* Selection outlines the page; only a drag insertion uses a horizontal line. */
+.slide-entry.is-selected::after {
+  content: none;
+}
+
+.slide-entry.drop-before::before,
+.slide-entry.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 20px;
+  right: 0;
+  top: -8px;
+  bottom: auto;
+  width: auto;
+  height: 2px;
+  border-radius: 1px;
+  background: #2861e7;
+  pointer-events: none;
+}
+
+.slide-entry.drop-after::after {
+  top: auto;
+  bottom: -8px;
+}
+
+.slide-thumbnail .page-mini {
+  height: 100%;
+  width: 100%;
+  padding: 0;
+}
+
+.slide-thumbnail .mini-stage {
+  top: 6px;
+  opacity: .9;
+}
+
+.thumbnail-continuation {
+  height: 12px;
+  color: #79867e;
+}
+
+.jump-back-button {
+  position: fixed;
+  top: 43px;
+  right: 18px;
+  z-index: 75;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  background: #eef2eb;
+  color: #38513e;
+}
+.jump-back-button:hover:not(:disabled) { background: #e0e9dd; }
+.jump-back-button:disabled { opacity: .38; }

@@ -1,0 +1,17 @@
+node_modules/
+.venv/
+.tools/
+web/dist/
+app/src-tauri/target/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+workspaces/
+.cache/
+
+.logs/
+.sysroot/
+app/bin/
+.desktop-backups/
+app/src-tauri/runtime/
+app/src-tauri/gen/schemas/

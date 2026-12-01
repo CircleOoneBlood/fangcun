@@ -1,0 +1,23 @@
+.workspace-welcome{height:100dvh;background:#fafafa}
+.workspace-manager.editor-dialog{width:720px;padding:0;border:1px solid #dedfdf;border-radius:10px;color:#303332;box-shadow:0 16px 50px #00000018;max-height:min(620px,90vh);font-family:var(--ui-font)}
+.workspace-manager .dialog-heading{margin:0;height:60px;padding:18px 22px;border-bottom:1px solid #e9e9e7;align-items:center}
+.workspace-manager .dialog-heading h2{font-size:16px;font-weight:600;letter-spacing:0;color:#282b29;line-height:24px}
+.workspace-manager .dialog-heading>.chrome-icon{margin:0;width:25px;height:25px}
+.workspace-manager::backdrop{background:#00000024;backdrop-filter:none}
+.wm-layout{display:grid;grid-template-columns:225px minmax(0,1fr);min-height:376px}
+.wm-recents{padding:19px 10px 12px;background:#f7f8f6;border-right:1px solid #e7e9e6;display:flex;flex-direction:column;min-height:0}
+.wm-section-label{padding:0 10px 12px;font-size:11px;font-weight:500;color:#686e69}
+.wm-list{flex:1;overflow:auto;max-height:300px;scrollbar-width:thin}
+.wm-recent{display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:10px;border-radius:5px;color:#58615a}
+.wm-recent>span{min-width:0;flex:1}.wm-recent strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;color:#303732}.wm-recent small{display:block;margin-top:4px;font-size:11px;color:#717871}
+.wm-recent:hover,.wm-nav-actions button:hover{background:#ebeeea;color:#303732}.wm-recent.selected,.wm-nav-actions button.selected{background:#e5ebe3;color:#344b39}.wm-recent.missing small{color:#8b6646}
+.wm-nav-actions{border-top:1px solid #e2e6df;padding-top:10px;margin-top:20px;display:grid;gap:3px}
+.wm-nav-actions button{display:flex;gap:9px;align-items:center;text-align:left;padding:9px 10px;border-radius:5px;font-size:12px}
+.wm-content{padding:28px 30px 24px;display:flex;flex-direction:column;min-width:0;position:relative}.wm-content h3{font-size:18px;line-height:1.5;font-weight:600;letter-spacing:0;color:#282c29;margin:0 0 24px;overflow-wrap:anywhere}
+.wm-detail-heading{display:flex;gap:12px;align-items:center;margin-bottom:27px}.wm-detail-heading svg{color:#657a65;flex-shrink:0}.wm-detail-heading h3{margin:0}
+.wm-facts{margin:0;font-size:12px}.wm-facts dt{color:#72776f;font-size:11px;margin-bottom:7px}.wm-facts dd{margin:0 0 22px;color:#343b34;line-height:1.7;overflow-wrap:anywhere}
+.wm-inline-actions{display:flex;gap:20px}.wm-inline-actions button,.wm-back{display:flex;gap:6px;align-items:center;color:#4f5c50;padding:5px 0;font-size:12px}.wm-inline-actions button:hover{color:#1c3824;text-decoration:underline;text-underline-offset:3px}
+.wm-bottom{display:flex;justify-content:flex-end;margin-top:auto;padding-top:25px}.wm-primary{display:flex;gap:10px;align-items:center;padding:8px 14px;border:1px solid #cbd4c8;border-radius:5px;background:#eaf0e7;color:#28422e;font-size:12px;font-weight:500;box-shadow:none}.wm-primary:hover:not(:disabled){background:#dfe8da;color:#233d29}.wm-primary:disabled{opacity:.45}
+.wm-form{display:flex;flex-direction:column;flex:1;min-width:0}.wm-form label{font-size:12px;color:#4d544d;margin-bottom:18px;display:flex;flex-direction:column;gap:8px}.wm-form input{width:100%;min-width:0;line-height:20px;padding:7px 9px;border:1px solid #d6dbd4;border-radius:5px;color:#282f29;font-size:13px;background:#fff}.wm-form input:focus{border-color:#8b9e87;box-shadow:0 0 0 2px #eaf0e8}.wm-location{display:flex;gap:7px}.wm-location button{flex:0 0 35px;border:1px solid #d6dbd4;border-radius:5px;background:#fafbf9;display:grid;place-items:center;color:#5a6859}
+.wm-path-preview,.wm-description{font-size:12px;line-height:1.7;color:#6b7169;overflow-wrap:anywhere;margin:0}.wm-path-preview{font-size:11px;margin-top:-4px}.wm-no-recents{font-size:12px;margin:10px;color:#747a72}.wm-back{margin:-7px 0 12px}.wm-error{font-size:12px;line-height:1.6;color:#994c39;margin:15px 0 0;overflow-wrap:anywhere}
+@media(max-width:700px){.wm-layout{grid-template-columns:180px minmax(0,1fr)}.wm-content{padding:24px 22px}.workspace-manager.editor-dialog{width:calc(100vw - 32px)}}

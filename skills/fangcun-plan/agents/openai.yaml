@@ -1,0 +1,4 @@
+interface:
+  display_name: "方寸 · 笔记策划"
+  short_description: "先在方寸做可打开的线框 Demo，确认版式和交互方案后再写入正文"
+  default_prompt: "使用 $fangcun-plan，把我们刚聊的内容做成方寸线框 Demo，先让我选版式。"

@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FangcunProtocol",
+  "$defs": {
+    "Block": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,100}$"
+        },
+        "type": {
+          "enum": [
+            "markdown",
+            "code",
+            "image",
+            "title"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "col": {
+          "type": "number",
+          "minimum": 0
+        },
+        "row": {
+          "type": "number",
+          "minimum": 0
+        },
+        "w": {
+          "type": "number",
+          "minimum": 1
+        },
+        "h": {
+          "type": "number",
+          "minimum": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "figureLabel": {
+          "type": "string"
+        },
+        "captionHidden": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "eyebrow": {
+          "type": "string"
+        },
+        "outputOnly": {
+          "type": "boolean",
+          "description": "Present Python output without its source; source is always preserved."
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "source",
+        "col",
+        "row",
+        "w",
+        "h"
+      ],
+      "additionalProperties": true
+    },
+    "Page": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,100}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Block"
+          }
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "eyebrow": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "blocks"
+      ],
+      "additionalProperties": true
+    },
+    "Note": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,100}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Page"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "pages"
+      ],
+      "additionalProperties": true
+    },
+    "Workspace": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,100}$"
+        },
+        "name": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Note"
+          }
+        },
+        "root": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "folders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "activeNoteId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openNoteIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sidebarWidth": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "notes"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "type": "object",
+  "properties": {
+    "workspaces": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Workspace"
+      }
+    },
+    "activeId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "missingWorkspaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "root",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "workspaces",
+    "activeId"
+  ],
+  "additionalProperties": true
+}

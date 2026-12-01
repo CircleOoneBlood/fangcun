@@ -1,0 +1,16 @@
+{
+  "name": "fangcun",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm --prefix web run build",
+    "desktop": "node scripts/desktop.mjs",
+    "protocol": "node scripts/generate-protocol.mjs",
+    "test:web": "npm --prefix web test",
+    "test:server": "PYTHONPATH=server/src .venv/bin/python -m pytest server/tests -q",
+    "desktop:build": "node scripts/build-desktop.mjs",
+    "desktop:install": "python3 scripts/install-desktop.py",
+    "desktop:open": "scripts/launch-desktop.sh"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Fangcun main window and native workspace chooser",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "desktop-lifecycle",
+    "clipboard-read-image"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:8765",
+      "http://127.0.0.1:4174",
+      "http://127.0.0.1:8767"
+    ]
+  }
+}

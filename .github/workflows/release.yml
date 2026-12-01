@@ -1,0 +1,144 @@
+name: Desktop installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish all verified installers as a GitHub Release
+        type: boolean
+        default: false
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix: &platforms
+        include:
+          - { runner: ubuntu-22.04, platform: ubuntu-22.04-amd64, bundle: deb }
+          - { runner: ubuntu-24.04, platform: ubuntu-24.04-amd64, bundle: deb }
+          - { runner: windows-2022, platform: windows-x64, bundle: nsis }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            app/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev build-essential file
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+          cache-on-failure: true
+      - run: npm ci --prefix web
+      - run: npm ci --prefix app
+      - run: npm run test:web
+      - name: Prepare relocatable CPython and locked wheels
+        run: python scripts/release/build_runtime.py --output app/src-tauri/runtime
+      - name: Bundle desktop application
+        working-directory: app
+        run: npm run build -- --config src-tauri/tauri.release.conf.json --bundles ${{ matrix.bundle }}
+      - name: Name installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match application v$version"; exit 1
+          fi
+          ext=deb
+          if [[ "${{ matrix.bundle }}" == nsis ]]; then ext=exe; fi
+          shopt -s nullglob
+          files=(app/src-tauri/target/release/bundle/${{ matrix.bundle }}/*."$ext")
+          [[ ${#files[@]} == 1 ]]
+          mkdir upload
+          cp "${files[0]}" "upload/Fangcun-$version-${{ matrix.platform }}.$ext"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.platform }}
+          path: upload/
+          if-no-files-found: error
+          compression-level: 0
+
+  install:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: *platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/release
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-${{ matrix.platform }}
+          path: installers
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test client
+        run: python -m pip install websockets==15.0.1
+      - name: Install and launch on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ./installers/*.deb xvfb xauth dbus-x11
+          dbus-run-session -- xvfb-run -a python scripts/release/test_installer.py /usr/bin/fangcun
+      - name: Install and launch on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = (Get-Item installers/*.exe).FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'Fangcun Desktop'
+          $p = Start-Process $installer -ArgumentList "/S /D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
+          python scripts/release/test_installer.py (Join-Path $dir 'fangcun.exe')
+
+  publish:
+    if: github.ref_type == 'tag' || (inputs.publish && github.ref == 'refs/heads/main')
+    needs: install
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: installers
+      - name: Publish the three tested files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
+          cd installers
+          files=("Fangcun-$version-ubuntu-22.04-amd64.deb" "Fangcun-$version-ubuntu-24.04-amd64.deb" "Fangcun-$version-windows-x64.exe")
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "v$version" "${files[@]}" SHA256SUMS \
+            --target "$GITHUB_SHA" --title "方寸 Fangcun $version" \
+            --notes-file ../scripts/release/release-notes.md

@@ -1,0 +1,4 @@
+interface:
+  display_name: "方寸 · 使用指南"
+  short_description: "查阅方寸的笔记结构、界面功能和 CLI 命令，了解每项操作的使用方式"
+  default_prompt: "使用 $fangcun，告诉我如何查找方寸笔记、读取指定页并预览排版。"

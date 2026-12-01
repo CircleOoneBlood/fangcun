@@ -1,0 +1,1 @@
+The current local desktop icon is Phosphor's Notebook (duotone), rendered in Fangcun sage green. Source: fangcun.svg; license: PHOSPHOR-LICENSE.txt. PNG/ICO/ICNS variants were generated with the Tauri icon command. The former Adwaita license is retained for provenance.
