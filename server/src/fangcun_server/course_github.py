@@ -95,19 +95,19 @@ class RemoteSnapshot:
     blocked_dirs: set = field(default_factory=set)
 
 
-class GitHubCourse:
-    def __init__(self, repository, token=""):
-        self.repository = canonical_repository(repository)
+class GitHubAPI:
+    """Send credentials only to the fixed HTTPS GitHub API origin."""
+
+    def __init__(self, token=""):
         if not isinstance(token, str) or any(not 33 <= ord(c) <= 126 for c in token):
             raise CourseGitHubError("GitHub 访问令牌格式无效。")
         self._token = token
         self._http = build_opener(_NoRedirect())
-        self._note_cache = OrderedDict()
-        self._cached_bytes = 0
-        self._cache_lock = Lock()
 
-    def _request(self, method, endpoint, payload=None):
-        url = "https://api.github.com/repos/" + self.repository + endpoint
+    def request(self, method, endpoint, payload=None, *, with_headers=False):
+        if not endpoint.startswith("/") or endpoint.startswith("//"):
+            raise ValueError("Invalid GitHub API endpoint")
+        url = "https://api.github.com" + endpoint
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "Fangcun-Course-Sync",
                    "X-GitHub-Api-Version": "2022-11-28"}
         body = None
@@ -120,19 +120,20 @@ class GitHubCourse:
         try:
             with self._http.open(request, timeout=30) as response:
                 raw = response.read(MAX_RESPONSE + 1)
+                headers = response.headers if with_headers else None
         except HTTPError as error:
             with error:
                 detail = error.read(8192).decode("utf-8", errors="replace").lower()
             status = error.code
             if status in (403, 429) and (status == 429 or error.headers.get("X-RateLimit-Remaining") == "0"
                                          or error.headers.get("Retry-After") or "rate limit" in detail):
-                message = "已达到 GitHub 请求频率限制，请稍后重试。匿名访问可连接 GitHub 令牌提高额度。"
+                message = "已达到 GitHub 请求频率限制，请稍后重试。匿名访问可登录 GitHub 提高额度。"
             elif any(word in detail for word in ("gh006", "gh013", "protected branch", "pull request", "repository rule")):
-                message = "该分支的保护规则禁止直接上传，请使用允许提交的课程仓库或联系管理员。"
+                message = "该分支的保护规则禁止直接上传，请使用允许提交的笔记仓库或联系管理员。"
             elif status == 401:
                 message = "GitHub 令牌无效或已过期，请重新连接。"
             elif status in (403, 404):
-                message = "找不到仓库或没有访问权限。请确认仓库地址及令牌对该仓库 Contents 的读写权限。"
+                message = "找不到仓库或没有访问权限。请确认仓库地址及当前账号或令牌对仓库的访问权限。"
             elif status in (409, 422):
                 message = "GitHub 拒绝本次操作，分支可能已有新提交。请刷新并比较最新版本后再试。"
             elif 300 <= status < 400:
@@ -145,9 +146,22 @@ class GitHubCourse:
         if len(raw) > MAX_RESPONSE:
             raise CourseGitHubError("GitHub 响应过大，已停止读取。")
         try:
-            return json.loads(raw)
+            value = json.loads(raw)
+            return (value, headers) if with_headers else value
         except (UnicodeError, ValueError) as error:
             raise CourseGitHubError("GitHub 返回了不可识别的数据。") from error
+
+
+class GitHubCourse(GitHubAPI):
+    def __init__(self, repository, token=""):
+        super().__init__(token)
+        self.repository = canonical_repository(repository)
+        self._note_cache = OrderedDict()
+        self._cached_bytes = 0
+        self._cache_lock = Lock()
+
+    def _request(self, method, endpoint, payload=None):
+        return self.request(method, "/repos/" + self.repository + endpoint, payload)
 
     def tip(self):
         repo = self._request("GET", "")
@@ -209,7 +223,7 @@ class GitHubCourse:
             if entry is None:
                 return snap
             if entry.get("type") != "tree":
-                raise CourseGitHubError("课程同步目录与仓库中的现有文件重名。")
+                raise CourseGitHubError("笔记同步目录与仓库中的现有文件重名。")
             tree = _sha(entry["sha"])
         total = 0
         for item in self._tree(tree, recursive=True):
@@ -229,14 +243,14 @@ class GitHubCourse:
                 continue
             if (item.get("type") != "blob" or item.get("mode") not in {"100644", "100755"}
                     or not isinstance(item.get("size"), int) or not 0 <= item["size"] <= MAX_BLOB):
-                raise CourseGitHubError("课程文件必须是普通文件，且每个文件最多 10 MiB。")
+                raise CourseGitHubError("共享文件必须是普通文件，且每个文件最多 10 MiB。")
             sha = _sha(item["sha"])
             if asset:
                 snap.assets[(note_id, parts[2])] = sha
                 continue
             total += item["size"]
             if total > MAX_NOTE_TOTAL:
-                raise CourseGitHubError("课程笔记正文总量超过 64 MiB，请拆分课程仓库。")
+                raise CourseGitHubError("共享笔记正文总量超过 64 MiB，请拆分笔记仓库。")
             try:
                 note = json.loads(self._note_bytes(sha))
             except (UnicodeError, json.JSONDecodeError, RecursionError) as error:
@@ -248,16 +262,16 @@ class GitHubCourse:
 
     def asset(self, snapshot, nid, filename):
         if snapshot.repository != self.repository or (nid, filename) not in snapshot.assets:
-            raise CourseGitHubError("在当前课程版本中找不到该附件。")
+            raise CourseGitHubError("在当前仓库版本中找不到该附件。")
         raw = self._blob(snapshot.assets[nid, filename])
         _validate_asset(filename, raw)
         return raw
 
     def push(self, snapshot, changes, assets, message):
         if not self._token:
-            raise CourseGitHubError("请连接拥有该仓库 Contents 写入权限的 GitHub 令牌。")
+            raise CourseGitHubError("请连接可以向该仓库写入的 GitHub 账号或令牌。")
         if snapshot.repository != self.repository:
-            raise CourseGitHubError("课程比较结果属于其他仓库，请重新刷新。")
+            raise CourseGitHubError("笔记比较结果属于其他仓库，请重新刷新。")
         if not isinstance(message, str) or not message.strip() or len(message) > 4096:
             raise CourseGitHubError("请填写不超过 4096 个字符的提交说明。")
 
@@ -265,7 +279,7 @@ class GitHubCourse:
         uploads = []
         for nid, note in changes.items():
             if not isinstance(nid, str) or not NOTE_ID.fullmatch(nid):
-                raise CourseGitHubError("课程笔记 ID 无效。")
+                raise CourseGitHubError("共享笔记 ID 无效。")
             if nid in snapshot.blocked_dirs:
                 raise CourseGitHubError(f"目录 {nid} 与仓库中的现有文件重名。")
             path = f"{COURSE_DIR}/{nid}/note.json"
@@ -301,8 +315,8 @@ class GitHubCourse:
             # GitHub cannot create Git refs in an unborn repository. The
             # contents endpoint creates its initial commit, containing no notes.
             initial = self._request("PUT", "/contents/.fangcun/README.md", {
-                "message": "Initialize Fangcun course notes",
-                "content": base64.b64encode(b"# Fangcun course notes\n").decode("ascii"),
+                "message": "Initialize shared Fangcun notes",
+                "content": base64.b64encode(b"# Shared Fangcun notes\n").decode("ascii"),
             })["commit"]
             if initial.get("parents") != []:
                 raise CourseGitHubError("其他人刚初始化了该仓库，请刷新后重新上传。")

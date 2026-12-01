@@ -60,6 +60,8 @@ def desktop(exe, directory, env):
             cookie = response.headers["Set-Cookie"].split(";", 1)[0]
         python = root / ("runtime/python.exe" if os.name == "nt" else "runtime/bin/python3")
         assert python.samefile(session["python"]), session
+        gh = root / 'runtime/github-cli' / ('gh.exe' if os.name == 'nt' else 'gh')
+        assert subprocess.check_output([str(gh), '--version'], text=True, timeout=15).startswith('gh version ')
         with urlopen(origin + "/", timeout=5) as response:
             assert 'id="root"' in response.read().decode()
         with connect(origin.replace("http:", "ws:") + "/api/ws", origin=origin,
@@ -91,7 +93,7 @@ def verify(exe, directory):
     with desktop(exe, directory, env) as (socket, python, origin, cookie):
         workspace = rpc(socket, "workspace.create", {"name": "安装测试", "root": str(directory / "课程 笔记")})
         course = rpc(socket, "course.status", {"workspaceId": workspace["id"]})
-        assert course == {"repository": "", "selected": [], "authenticated": False}, course
+        assert not course['repository'] and course['selected'] == [] and not course['authenticated'], course
         workspace["notes"] = [{"id": "sample", "title": "中文笔记", "pages": [
             {"id": "page", "title": "计算", "blocks": blocks}]}]
         rpc(socket, "workspace.save", {"id": workspace["id"], "revision": workspace["revision"], "workspace": workspace})

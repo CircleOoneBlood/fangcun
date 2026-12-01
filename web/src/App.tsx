@@ -20,6 +20,7 @@ import {BlockContent,observationText} from './BlockContent';
 import {RenderedSlide, SHADOW, SlideHeading} from './RenderedSlide';
 import {sampleNotes,newBlock,uid,rect,placeBlock,resizeBlock,noteHeight,CELL_WIDTH,ROW_HEIGHT} from './model';
 import {createSelectionDrag} from './selection-drag.js';
+import {shouldShowSlidesForClick,isSameCanvasPress} from './canvas-navigation.js';
 import {slideHeaderHeight,normalizeNoteTitles} from './slide-titles.js';
 import {createDrag} from './drag.js';
 import {fitResize,moveIntoFreeSpace} from './fixed-neighbors.js';
@@ -64,6 +65,7 @@ export function App(){
  const workspaceState=useWorkspaces();
  const {notes,setNotes,active:workspace,saveState}=workspaceState;
  const [navMode,setNavMode]=useState(workspace.notes.length&&workspace.activeNoteId!==null?'pages':'files');
+ const navPress=useRef<{pointerId:number;clientX:number;clientY:number}|null>(null);
  const [sidebarWidth,setSidebarWidth]=useState(workspace.sidebarWidth||214);
  const [selectedFolder,setSelectedFolder]=useState('');
  const [fileSelection,setFileSelection]=useState([]),fileAnchor=useRef(null);
@@ -984,7 +986,18 @@ export function App(){
    <main className="main-panel"><div className={`scroll-area ${note===EMPTY_NOTE||!note.pages.length?'is-empty-document':''}`} ref={scrollRef} onScroll={e=>{if(!pendingReading.current)reading.current.remember(workspace.id,note.id,page.id,e.currentTarget.scrollTop);}} style={{paddingBottom:note===EMPTY_NOTE||!note.pages.length?0:viewportHeight/2}} onContextMenu={e=>{if(note!==EMPTY_NOTE&&!(e.target as HTMLElement).closest('.block')){e.preventDefault();setContextMenu({id:null,x:e.clientX,y:e.clientY});}}} tabIndex={-1} onPointerDown={startMarquee} onPointerMove={moveMarquee} onPointerUp={endMarquee} onPointerCancel={()=>{marqueeRef.current=null;setMarquee(null);}}>
 
     {(note===EMPTY_NOTE||!note.pages.length)&&<div className="document-empty-state"><h1>{note!==EMPTY_NOTE?'暂无幻灯片':notes.length?'未打开笔记':'工作区为空'}</h1><p>{note!==EMPTY_NOTE?'创建第一张幻灯片。':notes.length?'从左侧工作区选择一篇笔记。':'新建一篇笔记，或导入已有笔记。'}</p><div>{note!==EMPTY_NOTE?<button onClick={addPage}><Plus size={16}/>新建幻灯片</button>:<><button onClick={()=>recentClosed?chooseNote(recentClosed):notes.length?(setSidebar(true),setNavMode('files')):addNote()}>{recentClosed?`继续：${recentClosed.title}`:notes.length?'浏览工作区':'新建笔记'}</button><button onClick={()=>notes.length?addNote():importRef.current.click()}>{notes.length?'新建笔记':'导入笔记'}</button></>}</div></div>}
-    <div className="page-wrap" style={{width:800*scale,height:(noteHeight(visibleBlocks)+headerHeight)*scale}}><div className="canvas" style={{width:800,height:noteHeight(visibleBlocks)+headerHeight,zoom:scale}} aria-label={page.title}>
+    <div className="page-wrap" style={{width:800*scale,height:(noteHeight(visibleBlocks)+headerHeight)*scale}}><div className="canvas" style={{width:800,height:noteHeight(visibleBlocks)+headerHeight,zoom:scale}} aria-label={page.title}
+      onPointerDownCapture={event=>{
+       // CodeMirror can replace a formula widget before a click reaches the canvas.
+       navPress.current=shouldShowSlidesForClick(navMode,sidebar,event)?{pointerId:event.pointerId,clientX:event.clientX,clientY:event.clientY}:null;
+      }}
+      onPointerMoveCapture={event=>{if(navPress.current&&!isSameCanvasPress(navPress.current,event))navPress.current=null;}}
+      onPointerCancelCapture={()=>{navPress.current=null;}}
+      onPointerUpCapture={event=>{
+       if(navMode==='files'&&sidebar&&!session.current?.active&&isSameCanvasPress(navPress.current,event))setNavMode('pages');
+       navPress.current=null;
+      }}
+      onClickCapture={event=>{if(event.detail===0&&shouldShowSlidesForClick(navMode,sidebar,event))setNavMode('pages');}}>
      {page!==EMPTY_PAGE&&<SlideHeading page={page} editing={!layoutMode} onChange={e=>changeSlideTitle(e.target.value)} onFocus={()=>{titleHistory.current=snapshot();setSelected(null);}} onBlur={commitSlideTitle} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();e.currentTarget.blur();}if(e.key==='Escape'){e.stopPropagation();const before=titleHistory.current;titleHistory.current=null;const old=before?.notes.find(n=>n.id===note.id)?.pages.find(p=>p.id===page.id)?.title;if(old!==undefined)changeSlideTitle(old);e.currentTarget.blur();}}}/>}<div className="block-stage" ref={canvasRef} style={{position:'relative',width:800,height:noteHeight(visibleBlocks)}}>
      {marquee&&<div className="selection-marquee" style={{left:marquee.x,top:marquee.y,width:marquee.width,height:marquee.height}}/>}
      {visibleBlocks.map(b=>{const r=rect(b),isLifted=drag?.ids?.includes(b.id),isEditing=editing===b.id,isSelected=selection.includes(b.id),stepView=b.type==='code'&&Array.isArray(b.stepSources),observation=typeof b.observationRun==='string'?observationText(b,runs[b.observationRun]):undefined;return <motion.article key={b.id} data-block-id={b.id} data-block-type={b.type} data-fixed-frame={b.fixedFrame?'true':undefined} data-drag-phase={isLifted?drag.phase:undefined} tabIndex={0} aria-label={`${b.type==='image'?'图片块':b.type==='code'?'代码块':'文本块'}：${b.title||b.source.replace(/[#\n]/g,'').slice(0,25)}`} className={`block block-${b.type} ${isSelected?'selected':''} ${isSelected&&selection.length>1?'multi-selected':''} ${isLifted?'lifted':''} ${isEditing?'editing':''}`} initial={false} animate={{x:isLifted?drag.x+(drag.offsets?.[b.id]?.x||0):r.x,y:isLifted?drag.y+(drag.offsets?.[b.id]?.y||0):r.y,top:isLifted&&drag.phase!=='fitted'?-6:0,width:r.width,...(b.type==='image'&&!b.fixedFrame?{}:{height:r.height}),scale:isLifted?(drag.phase==='fitted'?1:preferences.dragResponse==='calm'?1.01:1.025):(pressing===b.id ? 0.987 : 1),boxShadow:isLifted?LIFT_SHADOW:SHADOW}} transition={reduced||resizing?{duration:0}:{...SPRING,x:isLifted&&!drag.animate?{duration:0}:isLifted?{type:'spring',stiffness:190,damping:25,mass:1}:SPRING,y:isLifted&&!drag.animate?{duration:0}:isLifted?{type:'spring',stiffness:190,damping:25,mass:1}:SPRING,scale:{type:'spring',stiffness:470,damping:22,mass:.65},boxShadow:{duration:.22}}} style={{zIndex:isLifted?50:isEditing?30:isSelected?5:1}} onPointerDown={e=>startGesture(e,b)} onPointerMove={moveGesture} onPointerUp={endGesture} onPointerCancel={cancelGesture} onContextMenu={e=>openContext(e,b)} onFocus={()=>setSelectedId(b.id)} onKeyDown={e=>onBlockKey(e,b)}>

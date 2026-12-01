@@ -1,4 +1,4 @@
-**课程笔记同步**已上线。打开工作区，点左侧「课程同步」，连接 GitHub 课程仓库，勾选笔记即可预览页与 Block 的差异、上传或拉取。两人修改同一项时，可以逐项选择保留本机或仓库版本。[连接及权限说明](https://github.com/CircleOoneBlood/fangcun#与同学共享课程笔记)
+**GitHub 同步**支持在任意工作区连接自己的 GitHub 仓库。点左侧「GitHub 同步」，用已登录的本机账号或网页登录，选择仓库与要共享的笔记，即可按页和 Block 查看差异、解决冲突、上传或拉取。[使用说明](https://github.com/CircleOoneBlood/fangcun#用-github-同步笔记)
 
 适用于 x86-64 电脑。安装包含 Python、Jupyter 内核、NumPy、Matplotlib 和 Plotly。
 

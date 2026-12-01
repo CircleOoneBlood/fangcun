@@ -1,9 +1,17 @@
 export type Side = 'local' | 'remote';
+export type AuthMode = 'github' | 'anonymous' | 'token';
+export interface GitHubAccount { available:boolean; login:string|null; profileUrl?:string }
+export interface GitHubRepository { fullName:string; private:boolean; canPush:boolean }
+export interface ConnectionInput {repository:string; authMode:AuthMode; token?:string; accountLogin?:string}
 
 export interface CourseStatus {
   repository: string | null;
   authenticated: boolean;
   selected: string[];
+  authMode?: AuthMode;
+  login?:string|null;
+  accountLogin?:string;
+  needsReconnect?:boolean;
 }
 
 export interface CourseChange {

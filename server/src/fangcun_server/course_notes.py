@@ -94,11 +94,11 @@ def replace_notes(workspace, merged):
             continue
         incoming = dict(note)
         before = current.get(note_id)
-        parent = PurePosixPath(before['path']).parent if before else PurePosixPath('课程共享')
+        parent = PurePosixPath(before['path']).parent if before else PurePosixPath('共享笔记')
         name = safe_name(note['title']) + '.note'
         path = parent / name
         if path.as_posix().casefold() in taken:
-            path = PurePosixPath('课程共享', note_id, name)
+            path = PurePosixPath('共享笔记', note_id, name)
         if path.as_posix().casefold() in taken:
             raise StorageError('本地已有同名笔记，请先重命名或移动本地笔记')
         incoming['path'] = path.as_posix()

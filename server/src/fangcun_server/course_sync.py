@@ -8,6 +8,7 @@ import secrets
 import time
 
 from .course_github import GitHubCourse, canonical_repository
+from .github_account import GitHubAccount
 from .course_merge import reconcile
 from .course_notes import ID, asset_name, checked_asset, data_url, local_asset, page_index, replace_notes, validate_note
 from .storage import Conflict, StorageError, atomic_write, encode
@@ -31,11 +32,21 @@ class Preview:
     remote: object
 
 
+@dataclass
+class ClientSession:
+    repository: str
+    client: object
+    mode: str
+    fingerprint: bytes
+    authenticated: bool
+
+
 class CourseSync:
-    def __init__(self, store, storage_lock, client_factory=GitHubCourse):
+    def __init__(self, store, storage_lock, client_factory=GitHubCourse, *, account=None):
         self.store = store
         self.storage_lock = storage_lock
         self.client_factory = client_factory
+        self.account = account if account is not None else GitHubAccount()
         self.clients = {}
         self.previews = {}
         self.locks = {}
@@ -48,22 +59,86 @@ class CourseSync:
 
     def _status(self, wid, config):
         session = self.clients.get(wid)
-        return {'repository': config['repository'], 'selected': config['selected'],
-                'authenticated': bool(session and session[0] == config['repository'] and session[2])}
+        result = {'repository': config['repository'], 'selected': config['selected'],
+                  'authenticated': bool(session and session.repository == config['repository']
+                                        and session.authenticated)}
+        if 'authMode' in config:
+            result.update(authMode=config['authMode'], accountLogin=config.get('accountLogin', ''))
+        return result
 
-    def _client(self, wid, config):
+    def _session(self, repo, token, mode):
+        return ClientSession(repo, self.client_factory(repo, token), mode,
+                             hashlib.sha256(token.encode()).digest(), bool(token))
+
+    async def _client(self, wid, config):
         repo = config['repository']
         if not repo:
-            raise StorageError('请先连接课程的 GitHub 仓库')
-        if wid not in self.clients or self.clients[wid][0] != repo:
-            self.clients[wid] = (repo, self.client_factory(repo), False)
-        return self.clients[wid][1]
+            raise StorageError('请先连接 GitHub 仓库')
+        session = self.clients.get(wid)
+        mode = config.get('authMode')
+        if mode == 'github':
+            login, token = await asyncio.to_thread(self.account.credentials)
+            if not login or login.casefold() != config.get('accountLogin', '').casefold():
+                self.clients.pop(wid, None)
+                self.previews.pop(wid, None)
+                raise StorageError('本机 GitHub 账号已切换或退出，请重新连接仓库。')
+            fingerprint = hashlib.sha256(token.encode()).digest()
+            if (not session or session.repository != repo or session.mode != mode
+                    or session.fingerprint != fingerprint):
+                session = self.clients[wid] = self._session(repo, token, mode)
+        elif not session or session.repository != repo or (mode and session.mode != mode):
+            # Manual tokens deliberately expire at app exit. Public reads still
+            # work until the user supplies a new token to upload or read privately.
+            session = self.clients[wid] = self._session(repo, '', mode or 'anonymous')
+        return session.client
+
+    async def _connect(self, wid, config, payload):
+        repo = canonical_repository(payload.get('repository'))
+        token = payload.get('token', '')
+        if not isinstance(token, str) or len(token) > 4096 or any(ord(c) < 32 for c in token):
+            raise StorageError('GitHub 令牌格式不正确')
+        token = token.strip()
+        mode = payload.get('authMode', 'token' if token else 'anonymous')
+        login = ''
+        if mode == 'github':
+            login, token = await asyncio.to_thread(self.account.credentials)
+            if not login:
+                raise StorageError('请先在本机登录 GitHub。')
+            expected = payload.get('accountLogin')
+            if expected is not None and (not isinstance(expected, str) or login.casefold() != expected.casefold()):
+                raise StorageError('本机 GitHub 账号已切换，请刷新仓库列表再连接。')
+        elif mode == 'anonymous':
+            token = ''
+        elif mode != 'token' or not token:
+            raise StorageError('请选择有效的登录方式或填写 GitHub 令牌。')
+        session = self._session(repo, token, mode)
+        await asyncio.to_thread(session.client.tip)
+        next_config = dict(config) if repo == config['repository'] else {
+            'repository': repo, 'selected': [], 'base': {}, 'blobs': {}}
+        next_config.pop('accountLogin', None)
+        if 'authMode' in payload:
+            next_config['authMode'] = mode
+        else:
+            next_config.pop('authMode', None)
+        if login:
+            next_config['accountLogin'] = login
+        if next_config != config:
+            await self._disk(self._store_config, wid, next_config, config)
+        self.clients[wid] = session
+        self.previews.pop(wid, None)
+        return self._status(wid, next_config)
 
     async def _disk(self, func, *args):
         async with self.storage_lock:
             return await asyncio.to_thread(func, *args)
 
     async def request(self, kind, payload):
+        if kind == 'course.account':
+            return await asyncio.to_thread(self.account.info)
+        if kind == 'course.repositories':
+            return await asyncio.to_thread(self.account.repositories, payload.get('page', 1))
+        if kind == 'course.login':
+            return await asyncio.to_thread(self.account.login)
         wid = payload.get('workspaceId')
         if not isinstance(wid, str) or not ID.fullmatch(wid):
             raise StorageError('工作区 ID 无效')
@@ -71,27 +146,21 @@ class CourseSync:
         async with lock:
             config = await self._disk(self._config, wid)
             if kind == 'course.status':
+                if config.get('authMode') == 'github':
+                    try:
+                        await self._client(wid, config)
+                    except (StorageError, ValueError) as error:
+                        return {**self._status(wid, config), 'authenticated': False,
+                                'needsReconnect': True, 'authNotice': str(error)}
                 return self._status(wid, config)
             if kind == 'course.connect':
-                repo = canonical_repository(payload.get('repository'))
-                token = payload.get('token', '')
-                if not isinstance(token, str) or len(token) > 1024 or any(ord(c) < 32 for c in token):
-                    raise StorageError('GitHub 令牌格式不正确')
-                client = self.client_factory(repo, token.strip())
-                await asyncio.to_thread(client.tip)
-                if repo != config['repository']:
-                    next_config = {'repository': repo, 'selected': [], 'base': {}, 'blobs': {}}
-                    await self._disk(self._store_config, wid, next_config, config)
-                    config = next_config
-                self.clients[wid] = (repo, client, bool(token.strip()))
-                self.previews.pop(wid, None)
-                return self._status(wid, config)
+                return await self._connect(wid, config, payload)
             if kind == 'course.disconnect':
                 await self._disk(self._disconnect, wid)
                 self.clients.pop(wid, None)
                 self.previews.pop(wid, None)
                 return {'repository': '', 'selected': [], 'authenticated': False}
-            client = self._client(wid, config)
+            client = await self._client(wid, config)
             if kind == 'course.preview':
                 previous = self.previews.get(wid)
                 if previous and await asyncio.to_thread(client.tip) == (previous.remote.branch, previous.remote.head):
@@ -116,19 +185,19 @@ class CourseSync:
 
     def _store_config(self, wid, config, expected=None):
         if expected is not None and self._config(wid) != expected:
-            raise Conflict('课程连接或共享选择已变更，请重新预览')
+            raise Conflict('仓库连接或共享选择已变更，请重新预览')
         atomic_write(self.store.root(wid) / CONFIG, encode(config))
 
     def _check_config(self, wid, p):
         if hashlib.sha256(encode(self._config(wid))).digest() != p.config_digest:
-            raise Conflict('课程连接或共享选择已变更，请重新预览')
+            raise Conflict('仓库连接或共享选择已变更，请重新预览')
 
     def _disconnect(self, wid):
         (self.store.root(wid) / CONFIG).unlink(missing_ok=True)
 
     def _preview(self, wid, config, remote, selected):
         if self._config(wid) != config:
-            raise Conflict('课程连接或共享选择已变更，请重新预览')
+            raise Conflict('仓库连接或共享选择已变更，请重新预览')
         root = self.store.root(wid)
         revision = self.store.revision(root)
         selection = config['selected'] if selected is None else selected
@@ -186,7 +255,7 @@ class CourseSync:
         if (nid, name) not in source.assets:
             previous = p.historic_assets.get(nid, {}).get(name)
             if not previous:
-                raise StorageError('课程仓库缺少所引用的图片，请让上传者重新上传')
+                raise StorageError('共享仓库缺少所引用的图片，请让上传者重新上传')
             source = copy(source)
             source.assets = {(nid, name): previous}
         raw = await asyncio.to_thread(client.asset, source, nid, name)
@@ -200,7 +269,7 @@ class CourseSync:
         if not p.selected:
             raise StorageError('请先选择要共享的笔记')
         if direction == 'push' and not self._status(wid, config)['authenticated']:
-            raise StorageError('上传需要对课程仓库有写权限的 GitHub 令牌，请在连接设置中填写')
+            raise StorageError('请连接拥有写入权限的 GitHub 账号，或在仓库连接中填写令牌')
         if await asyncio.to_thread(client.tip) != (p.remote.branch, p.remote.head):
             raise Conflict(STALE)
         merged, conflicts, incoming, outgoing = {}, set(), {}, {}
@@ -253,12 +322,12 @@ class CourseSync:
                     elif key in p.remote.assets:
                         refs[name] = p.remote.assets[key]
                     else:
-                        raise StorageError('课程仓库缺少所引用的图片')
+                        raise StorageError('共享仓库缺少所引用的图片')
                 next_state['blobs'][nid] = refs
         next_state['selected'] = [n for n in p.selected if n in next_state['base'] or merged[n] is not None]
         plan = await self._disk(self._prepare, wid, p, incoming, blobs)
         if direction == 'push' and outgoing:
-            await asyncio.to_thread(client.push, p.remote, outgoing, uploads, '同步方寸课程笔记')
+            await asyncio.to_thread(client.push, p.remote, outgoing, uploads, '同步方寸共享笔记')
         elif await asyncio.to_thread(client.tip) != (p.remote.branch, p.remote.head):
             raise Conflict(STALE)
         try:

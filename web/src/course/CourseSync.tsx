@@ -1,10 +1,11 @@
 import {useEffect, useRef, useState} from 'react';
-import {ArrowsClockwise, ArrowDown, ArrowUp, Check, FileText, GitBranch, GithubLogo, Plugs, SlidersHorizontal} from '@phosphor-icons/react';
+import {ArrowsClockwise, ArrowDown, ArrowUp, Check, FileText, GitBranch, GithubLogo, SlidersHorizontal} from '@phosphor-icons/react';
 import {Modal} from '../EditorChrome';
 import {request} from '../api/client';
 import {flushWorkspace, refreshWorkspaces, useWorkspaceStore} from '../model/workspace-store';
 import {CourseChanges} from './CourseChanges';
-import type {CoursePreview, CourseStatus, Side} from './types';
+import {GitHubConnection} from './GitHubConnection';
+import type {ConnectionInput, CoursePreview, CourseStatus, Side} from './types';
 import './course-sync.css';
 
 type Props = {workspaceId:string; workspaceName:string; onClose:()=>void; onApplied:()=>void};
@@ -17,9 +18,6 @@ function message(error:unknown) {
 export function CourseSync({workspaceId, workspaceName, onClose, onApplied}:Props) {
   const [status, setStatus] = useState<CourseStatus|null>(null);
   const [manage, setManage] = useState(false);
-  const [repository, setRepository] = useState('');
-  const [token, setToken] = useState('');
-  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [preview, setPreview] = useState<CoursePreview|null>(null);
   const [current, setCurrent] = useState(false);
@@ -39,10 +37,10 @@ export function CourseSync({workspaceId, workspaceName, onClose, onApplied}:Prop
 
   useEffect(() => {
     let active = true;
-    setProgress('读取课程仓库…'); setError('');
+    setProgress('读取仓库…'); setError('');
     request<CourseStatus>('course.status', {workspaceId}).then(info => {
       if (!active) return;
-      setStatus(info); setSelected(info.selected || []); setRepository(info.repository || '');
+      setStatus(info); setSelected(info.selected || []);
     }).catch(e => { if (active) setError(message(e)); })
       .finally(() => { if (active) setProgress(''); });
     return () => { active = false; };
@@ -53,7 +51,7 @@ export function CourseSync({workspaceId, workspaceName, onClose, onApplied}:Prop
   useEffect(() => {
     if (!status?.repository || manage) return;
     let active = true;
-    setCurrent(false); setProgress('正在比较课程笔记…'); setError('');
+    setCurrent(false); setProgress('正在比较共享笔记…'); setError('');
     const timer = setTimeout(() => {
       queue.current = queue.current.then(async () => {
         if (!active) return;
@@ -84,20 +82,18 @@ export function CourseSync({workspaceId, workspaceName, onClose, onApplied}:Prop
     if (checked) setFocused(id);
   }
 
-  async function connect(event:React.FormEvent) {
-    event.preventDefault();
-    if (action || !repository.trim()) return;
-    const credential = token.trim();
-    setAction('connect'); setError(''); setNotice(''); setProgress('正在连接 GitHub…'); setToken('');
+  async function connect(input:ConnectionInput) {
+    if (action) return;
+    setAction('connect'); setError(''); setNotice(''); setProgress('正在连接 GitHub…');
     try {
       await queue.current;
-      const value = await request<CourseStatus>('course.connect', {workspaceId, repository:repository.trim(), token:credential});
+      const value = await request<CourseStatus>('course.connect', {workspaceId, ...input});
       if (!alive.current) return;
       setPreview(null); setCurrent(false); setSelected(value.selected || []); setStatus(value); setManage(false);
-      setRepository(value.repository || ''); setNotice('课程仓库已连接');
+      setNotice('仓库已连接');
     } catch(e) {
       const text = message(e);
-      if (alive.current) setError(credential ? text.split(credential).join('••••') : text);
+      if (alive.current) setError(input.token ? text.split(input.token).join('••••') : text);
     } finally { if (alive.current) {setAction(null); setProgress('');} }
   }
 
@@ -110,7 +106,7 @@ export function CourseSync({workspaceId, workspaceName, onClose, onApplied}:Prop
       if (!alive.current) return;
       setStatus({repository:null, authenticated:false, selected:[]}); setSelected([]); setCurrent(false); setPreview(null);
       previousPreview.current = null;
-      setChoices({}); setRepository(''); setToken(''); setConfirmDisconnect(false); setManage(false); setNotice('课程仓库已断开');
+      setChoices({}); setManage(false); setNotice('仓库已断开');
     } catch(e) { if (alive.current) setError(message(e)); }
     finally { if (alive.current) {setAction(null); setProgress('');} }
   }
@@ -121,8 +117,7 @@ export function CourseSync({workspaceId, workspaceName, onClose, onApplied}:Prop
   const note = preview?.notes.find(n=>n.id===focused);
 
   function settings() {
-    setError(''); setNotice(''); setProgress(''); setCurrent(false); setToken('');
-    setRepository(status?.repository || ''); setConfirmDisconnect(false); setManage(true);
+    setError(''); setNotice(''); setProgress(''); setCurrent(false); setManage(true);
   }
 
   async function apply(direction:'push'|'pull') {
@@ -133,7 +128,7 @@ export function CourseSync({workspaceId, workspaceName, onClose, onApplied}:Prop
       return;
     }
     if (direction === 'push' && !status?.authenticated) {
-      settings(); setNotice('上传前请填写对课程仓库有写入权限的令牌'); return;
+      settings(); setNotice('上传前请连接有仓库写入权限的 GitHub 账号'); return;
     }
     setAction(direction); setNotice(''); setError(''); setProgress(direction==='push'?'上传并合并笔记…':'拉取并合并笔记…');
     let applied = false;
@@ -157,28 +152,14 @@ export function CourseSync({workspaceId, workspaceName, onClose, onApplied}:Prop
     } finally { if (alive.current) {setProgress(''); setAction(null);} }
   }
 
+  const connectedLogin = status?.login || status?.accountLogin;
   const form = status && (!status.repository || manage);
-  return <Modal title="课程同步" subtitle={workspaceName} className="course-dialog" onClose={action ? undefined : onClose}>
-    {form ? <form className="course-form" onSubmit={connect}>
-      <div className="course-form-head"><GithubLogo size={22}/><h3>{status.repository?'仓库连接':'连接课程仓库'}</h3></div>
-      <label>GitHub 仓库<input autoFocus value={repository} onChange={e=>setRepository(e.target.value)} placeholder="https://github.com/班级/课程笔记" required disabled={!!action} spellCheck={false} autoCapitalize="none" autoComplete="off"/></label>
-      <label>个人访问令牌 <small>{status.authenticated?'留空会切换为匿名连接':'公开仓库仅拉取时可留空'}</small><input type="password" aria-label="GitHub 个人访问令牌" value={token} onChange={e=>setToken(e.target.value)} disabled={!!action} placeholder="github_pat_…" autoComplete="off" spellCheck={false}/></label>
-      <p className="course-hint">选择课程仓库的 Contents 权限。拉取需要读取权限，上传需要读写权限。令牌仅用于本次应用会话。 <a className="course-token-link" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">在 GitHub 创建令牌</a></p>
-      <details className="course-token-help"><summary>受邀协作者的令牌</summary>
-        <p>个人仓库的受邀协作者和组织仓库的外部协作者，需要在仓库允许使用 classic 令牌时选择该类型。公开仓库选 <code>public_repo</code>，私有仓库选 <code>repo</code>。</p>
-        <a className="course-token-link" href="https://github.com/settings/tokens/new" target="_blank" rel="noopener noreferrer">在 GitHub 创建 classic 令牌</a>
-      </details>
-      {confirmDisconnect && <p className="course-hint" role="status">断开会清除这个工作区的共享选择和上次同步记录。已共享的笔记仍保存在课程仓库。</p>}
-      <div className="course-form-actions">
-        {status.repository && <button type="button" className="course-link" disabled={!!action} onClick={()=>confirmDisconnect ? disconnect() : setConfirmDisconnect(true)}><Plugs size={15}/>{confirmDisconnect?'确认断开':'断开连接'}</button>}
-        <div className="course-spacer"/>
-        {status.repository && <button type="button" className="course-button" disabled={!!action} onClick={()=>{setToken('');setManage(false);setError('');setNotice('');}}>返回对比</button>}
-        <button type="submit" className="course-button primary" disabled={!repository.trim() || !!action}>{status.repository?'保存连接':'连接仓库'}</button>
-      </div>
-    </form> : status?.repository ? <>
+  return <Modal title="GitHub 同步" subtitle={workspaceName} className="course-dialog" onClose={action ? undefined : onClose}>
+    {form ? <GitHubConnection key={status.repository || 'new'} workspaceId={workspaceId} status={status} disabled={!!action} onConnect={connect} onDisconnect={disconnect}
+      onBack={()=>{setManage(false);setError('');setNotice('');}}/> : status?.repository ? <>
       <div className="course-repo"><GithubLogo size={21}/><div><strong>{status.repository.replace(/^https:\/\/github\.com\//i,'')}</strong>
         {preview?.branch && <small><GitBranch size={13}/>{preview.branch}</small>}</div>
-        <span className="course-spacer"/>{!status.authenticated && <small className="course-readonly">未提供令牌</small>}<button type="button" className="course-button" disabled={!!action} onClick={settings}><SlidersHorizontal size={15}/>连接设置</button>
+        <span className="course-spacer"/><small className="course-readonly">{status.needsReconnect ? '登录已变更' : connectedLogin ? '@'+connectedLogin : status.authenticated ? '已授权' : '匿名读取'}</small><button type="button" className="course-button" disabled={!!action} onClick={settings}><SlidersHorizontal size={15}/>连接设置</button>
       </div>
       <div className="course-columns">
         <section className="course-notes" aria-label="共享笔记" ref={checkboxes}>
@@ -187,7 +168,7 @@ export function CourseSync({workspaceId, workspaceName, onClose, onApplied}:Prop
             <input type="checkbox" aria-label={`共享笔记：${n.title}`} checked={selected.includes(n.id)} onChange={e=>editSelection(n.id,e.target.checked)} disabled={!!action}/>
             <button type="button" aria-pressed={n.id===focused} onClick={()=>setFocused(n.id)}><span>{n.title || '未命名笔记'}</span><small>{n.local && n.remote ? '本机和仓库' : n.local ? '仅本机' : n.remote ? '仅仓库' : '上次同步'}</small></button>
           </div>)}
-          {preview && !preview.notes.length && <p className="course-hint">本机和课程仓库中还没有可共享的笔记。</p>}
+          {preview && !preview.notes.length && <p className="course-hint">本机和仓库中还没有可共享的笔记。</p>}
         </section>
         <section className="course-inspect" aria-label="笔记差异">
           {note ? <><header className="course-note-heading"><FileText size={19}/><h3>{note.title || '未命名笔记'}</h3></header>

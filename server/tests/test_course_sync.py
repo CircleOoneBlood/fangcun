@@ -199,7 +199,7 @@ async def test_unselected_and_invalid_remote_never_read_or_replace_private_note(
         await student.call('image', previewId=p['previewId'], noteId='private', filename='0'*24 + '.png')
     await student.apply(p, 'pull')
     by_id = {n['id']: n for n in student.notes()}
-    assert by_id['public']['path'] == '课程共享/同名.note' and by_id['private']['path'] == '同名.note'
+    assert by_id['public']['path'] == '共享笔记/同名.note' and by_id['private']['path'] == '同名.note'
     unknown['pages'][0]['blocks'][0]['source'] = f'![private](/api/assets/{student.wid}/private/{"0"*24}.png)'
     remote.head = 'updated'
     with pytest.raises(StorageError, match='本机资源'):
@@ -243,3 +243,72 @@ async def test_preview_cannot_restore_replaced_connection_or_vanished_selection(
     with pytest.raises(Conflict):
         student.sync._preview(student.wid, before, remote.snapshot(), [])
     assert (await student.call('status'))['repository'] == 'school/other'
+
+
+@pytest.mark.asyncio
+async def test_github_identity_persists_but_switching_accounts_requires_reconnect(tmp_path):
+    remote = Remote()
+    student = Student(tmp_path, remote)
+    class Account:
+        login_name = 'Alice'
+        def info(self): return {'available': True, 'login': self.login_name}
+        def credentials(self): return (self.login_name, 'test-secret-' + self.login_name) if self.login_name else ('', '')
+        def login(self): return {'login': self.login_name, 'verificationUrl': '', 'userCode': ''}
+        def repositories(self, page): return {'repositories': [{'fullName': 'school/class', 'private': True, 'canPush': True}], 'hasMore': page == 1}
+    account = Account()
+    observed = []
+    def make_client(repo, token=''):
+        observed.append((repo, token))
+        return remote
+    def restart():
+        student.sync = CourseSync(student.store, asyncio.Lock(), make_client, account=account)
+    restart()
+    assert await student.sync.request('course.account', {}) == account.info()
+    assert await student.sync.request('course.login', {}) == account.login()
+    assert await student.sync.request('course.repositories', {'page': 2}) == account.repositories(2)
+    status = await student.call('connect', repository='school/class', authMode='github', accountLogin='Alice')
+    assert status['accountLogin'] == 'Alice' and status['authenticated'] and status['authMode'] == 'github'
+    student.set_notes([note('n', '共享', 'v1')])
+    preview = await student.call('preview', selected=['n'])
+    await student.apply(preview, 'push')
+    config_file = student.store.root(student.wid) / CONFIG
+    assert 'test-secret-' not in config_file.read_text()
+    restart()
+    assert (await student.call('status'))['authenticated']
+    assert observed[-1] == ('school/class', 'test-secret-Alice')
+    student.set_notes([note('n', '共享', 'v2')])
+    preview = await student.call('preview')
+    account.login_name = 'Bob'
+    status = await student.call('status')
+    assert not status['authenticated'] and status['needsReconnect'] and '重新连接' in status['authNotice']
+    with pytest.raises(StorageError, match='重新连接'):
+        await student.apply(preview, 'push')
+    assert remote.writes == 1 and remote.notes['n']['pages'][0]['blocks'][0]['source'] == 'v1'
+    with pytest.raises(StorageError, match='已切换'):
+        await student.call('connect', repository='school/class', authMode='github', accountLogin='Alice')
+    status = await student.call('connect', repository='school/class', authMode='github', accountLogin='Bob')
+    assert status['accountLogin'] == 'Bob' and status['selected'] == ['n']
+    assert 'test-secret-' not in config_file.read_text()
+    account.login_name = ''
+    assert (await student.call('status'))['needsReconnect']
+
+
+@pytest.mark.asyncio
+async def test_token_and_anonymous_modes_preserve_legacy_shared_paths(tmp_path):
+    remote = Remote()
+    s = Student(tmp_path, remote)
+    status = await s.call('connect', repository='school/class', authMode='token', token='temporary-test-secret')
+    assert status['authMode'] == 'token' and status['authenticated']
+    s.set_notes([{**note('prior', '原有笔记', 'v1'), 'path': '课程共享/原有笔记.note'}])
+    p = await s.call('preview', selected=['prior'])
+    await s.apply(p, 'push')
+    status = await s.call('connect', repository='school/class', authMode='anonymous', token='ignored')
+    assert not status['authenticated']
+    remote.notes['prior']['pages'][0]['blocks'][0]['source'] = 'v2'
+    remote.notes['new'] = note('new', '新增笔记', 'v2')
+    remote.head = 'new'
+    p = await s.call('preview', selected=['prior', 'new'])
+    await s.apply(p, 'pull')
+    assert {n['id']: n['path'] for n in s.notes()} == {'prior': '课程共享/原有笔记.note', 'new': '共享笔记/新增笔记.note'}
+    config = (s.store.root(s.wid) / CONFIG).read_text()
+    assert 'temporary-test-secret' not in config and 'ignored' not in config

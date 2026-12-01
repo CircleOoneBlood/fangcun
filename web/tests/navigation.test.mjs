@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {linkKind,installLinkNavigation} from '../src/links.js';
 import {closeRequestHandler} from '../src/desktop-close.js';
+import {shouldShowSlidesForClick,isSameCanvasPress} from '../src/canvas-navigation.js';
 
 test('local source links and line numbers are files, never application routes',()=>{
  for(const href of ['/home/user/project/control','/home/user/项目/file.py:39','geometry.py:39:2','../file.py#L3','file:///home/user/a.py']) assert.equal(linkKind(href),'file');
@@ -52,4 +53,23 @@ test('reading state tolerates unavailable storage and malformed positions',()=>{
  memory.flush();
  assert.deepEqual(createReadingMemory({getItem:()=>'{bad'}).get('w',note),{pageId:'p',scrollTop:0});
  assert.deepEqual(memory.get('w',{id:'empty',pages:[]}),{pageId:undefined,scrollTop:0});
+});
+
+test('only primary clicks on slide titles and blocks in the visible workspace explorer reveal slides',()=>{
+ const click=(match,button=0)=>({button,target:{closest:selector=>selector.split(', ').includes(match)?{}:null}});
+ for(const content of ['.slide-title-input','.slide-heading h1','article[data-block-id]']){
+   assert.equal(shouldShowSlidesForClick('files',true,click(content)),true);
+   for(const mode of ['pages','variables','packages'])assert.equal(shouldShowSlidesForClick(mode,true,click(content)),false);
+   assert.equal(shouldShowSlidesForClick('files',false,click(content)),false);
+   for(const button of [1,2])assert.equal(shouldShowSlidesForClick('files',true,click(content,button)),false);
+ }
+ for(const surface of ['.canvas','.file-row','.scroll-area','dialog'])assert.equal(shouldShowSlidesForClick('files',true,click(surface)),false);
+});
+
+test('tap matching tolerates small movement and survives a replaced formula DOM target',()=>{
+ const down={pointerId:3,clientX:120,clientY:100};
+ assert.ok(isSameCanvasPress(down,{...down,clientX:123,clientY:104,target:{}}));
+ assert.equal(isSameCanvasPress(down,{...down,clientY:114}),false);
+ assert.equal(isSameCanvasPress(down,{...down,pointerId:4}),false);
+ assert.equal(isSameCanvasPress(null,down),false);
 });

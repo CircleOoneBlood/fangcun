@@ -6,6 +6,8 @@ mod installation;
 mod links;
 mod clipboard;
 mod close_guard;
+#[cfg(target_os = "linux")]
+mod renderer_watch;
 use close_guard::CloseGuard;
 
 struct Backend(Mutex<Option<Child>>);
@@ -47,6 +49,7 @@ fn same_service(port: u16, data: &Path) -> bool {
     health.get("app").and_then(|v| v.as_str()) == Some("fangcun")
         && health.get("version").and_then(|v| v.as_u64()) == Some(1)
         && health.get("courseSyncVersion").and_then(|v| v.as_u64()) == Some(1)
+        && health.get("githubAccountVersion").and_then(|v| v.as_u64()) == Some(1)
         && health.get("dataDir").and_then(|v| v.as_str()).map(Path::new) == Some(data)
 }
 // The shell names the content-hashed bundles. Give each shell its own WebKit
@@ -134,11 +137,16 @@ fn recover_renderer(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     use webkit2gtk::WebViewExt;
     let app = window.app_handle().clone();
     window.with_webview(move |platform| {
+        renderer_watch::install(&platform.inner(), &app);
         let failures = RefCell::new(Vec::<Instant>::new());
         platform.inner().connect_web_process_terminated(move |web, reason| {
             let launch = app.state::<Launch>();
             launch.ready.store(false, Ordering::SeqCst);
             eprintln!("FANGCUN_RENDERER_TERMINATED {reason:?}");
+            if reason == webkit2gtk::WebProcessTerminationReason::TerminatedByApi {
+                web.reload();
+                return;
+            }
             let mut recent = failures.borrow_mut();
             recent.retain(|when| when.elapsed() < Duration::from_secs(60));
             recent.push(Instant::now());

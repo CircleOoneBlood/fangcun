@@ -52,13 +52,15 @@ jobs:
       - run: npm ci --prefix web
       - run: npm ci --prefix app
       - run: npm run test:web
-      - name: Test course sync and conflict resolution
+      - name: Test GitHub sync and conflict resolution
         shell: bash
         run: |
           python -m pip install pytest pytest-asyncio jsonschema
-          PYTHONPATH=server/src python -m pytest -q server/tests/test_course_*.py
+          PYTHONPATH=server/src python -m pytest -q server/tests/test_course_*.py server/tests/test_github_account.py
       - name: Prepare relocatable CPython and locked wheels
         run: python scripts/release/build_runtime.py --output app/src-tauri/runtime
+      - name: Include official GitHub CLI for browser sign-in
+        run: python scripts/release/bundle_github_cli.py app/src-tauri/runtime/github-cli
       - name: Bundle desktop application
         working-directory: app
         run: npm run build -- --config src-tauri/tauri.release.conf.json --bundles ${{ matrix.bundle }}

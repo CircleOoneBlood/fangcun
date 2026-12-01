@@ -112,3 +112,36 @@
 .course-token-help>summary {font-weight:500;color:#3e5644;}
 .course-token-help>p {margin:7px 0 4px;}
 .course-token-help code {font-size:11px; background:#eff3ed; padding:1px 3px; border-radius:3px;}
+
+.gh-account { display:flex; align-items:center; gap:11px; padding-bottom:13px; border-bottom:1px solid #e0e6de; }
+.gh-account>svg {color:#465f4c;flex:none;}
+.gh-account>div {display:grid;gap:3px;min-width:0;}
+.gh-account>div>span {font-size:11px;color:#657268;}
+.gh-account strong {font-size:15px;overflow-wrap:anywhere;}
+.gh-account>button {margin-left:auto;}
+.gh-signin:empty {display:none;}
+.gh-signin,.gh-token {display:grid;gap:10px; justify-items:start;}
+.gh-authorization {width:100%; padding:11px 13px; background:#f3f6f1; border:1px solid #dce4d9; border-radius:6px;}
+.gh-authorization p {margin:0;font-size:12px;line-height:1.55;}
+.gh-authorization code {display:block; margin:5px 0; font:600 16px/1.5 ui-monospace,monospace; letter-spacing:.08em; user-select:all;}
+.gh-error {margin:0;font-size:12px;color:#813e32;}
+.gh-picker {min-width:0;}
+.gh-picker>label,.gh-token>label {display:block;font-size:13px;font-weight:500;width:100%;}
+.gh-picker-input {position:relative;}
+.gh-picker-input>input {padding-right:38px;}
+.gh-picker-input>button {position:absolute;right:3px;top:50%;transform:translateY(-50%);height:28px;width:30px;display:grid;place-items:center;border:0;border-radius:4px;background:transparent;color:#526756;}
+.gh-picker-menu {border:1px solid #d5ded3;margin:4px 0 0;border-radius:6px;overflow:hidden;}
+.gh-picker-options {max-height:min(185px,25dvh);overflow:auto;}
+.gh-picker-options button {width:100%;border:0;background:white;display:flex;justify-content:space-between;gap:10px;text-align:left;padding:8px 10px;}
+.gh-picker-options button:hover,.gh-picker-options button.highlighted,.gh-picker-options button[aria-selected="true"] {background:#eaf1e6;}
+.gh-picker-options span {overflow-wrap:anywhere;font-size:13px;color:#293a2d;}
+.gh-picker-options small {display:inline-flex;align-items:center;gap:3px;white-space:nowrap;font-size:11px;color:#636e64;}
+.gh-picker-menu p {margin:0;padding:7px 10px;font-size:12px;line-height:1.5;color:#5f6b61;}
+.gh-picker-menu .gh-more {margin:4px 10px;}
+.gh-other {font-size:12px;color:#455c49;}
+.gh-other>summary {padding:3px 0;font-weight:500;}
+.gh-modes {margin:11px 0 7px;padding:0;border:0;display:grid;gap:8px;}
+.gh-modes legend {position:absolute;overflow:hidden;clip-path:inset(50%);height:1px;width:1px;}
+.gh-modes label {display:flex;align-items:center;gap:7px;cursor:pointer;}
+.course-form .gh-modes input[type=radio] {width:15px;height:15px;accent-color:#476e4f;padding:0;margin:0;}
+.gh-token {margin:12px 0 0;padding:10px 0 0;border-top:1px solid #e2e8e0;}
