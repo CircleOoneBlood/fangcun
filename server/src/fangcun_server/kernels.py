@@ -15,6 +15,9 @@ from queue import Empty
 from jupyter_client import AsyncKernelManager
 from .storage import StorageError, atomic_write, encode
 
+# An idle process with its cwd inside a Windows workspace prevents renames.
+PARK_IDLE_KERNEL = os.name == 'nt'
+
 
 @dataclass
 class Session:
@@ -43,7 +46,7 @@ class KernelPool:
             env = dict(os.environ)
             env.pop('PYTHONPATH', None)
             env['MPLBACKEND'] = 'module://matplotlib_inline.backend_inline'
-            await manager.start_kernel(cwd=str(directory), env=env)
+            await manager.start_kernel(cwd=str(runtime if PARK_IDLE_KERNEL else directory), env=env)
             client = manager.client()
             client.start_channels()
             try:
@@ -61,6 +64,17 @@ class KernelPool:
             self.sessions[key] = session
             return session
 
+    async def _change_cwd(self, session, statement):
+        # Wait for the kernel to release its directory before reporting the run complete.
+        message_id = session.client.execute(statement, silent=True, store_history=False)
+        async with asyncio.timeout(10):
+            while True:
+                reply = await session.client.get_shell_msg(timeout=10)
+                if reply.get('parent_header', {}).get('msg_id') == message_id:
+                    if reply['content']['status'] != 'ok':
+                        raise StorageError('Python 无法切换工作目录')
+                    return
+
     async def run(self, workspace_id, note_id, block_id, code):
         if not isinstance(code, str) or len(code) > 1_000_000:
             raise StorageError('代码过长或格式无效')
@@ -71,7 +85,11 @@ class KernelPool:
             raise StorageError('这篇笔记已有代码正在运行，请等待或中断')
         async with session.lock:
             directory = self.storage.note_dir(workspace_id, note_id)
-            if directory != session.directory:
+            if PARK_IDLE_KERNEL and directory == session.directory:
+                # Keep a user-chosen cwd across cells, including changes made with %cd.
+                await self._change_cwd(session, '__import__("os").chdir('
+                    'getattr(get_ipython(), "_fangcun_cwd", ' + repr(str(directory)) + '))')
+            elif directory != session.directory:
                 session.client.execute('__import__("os").chdir(' + repr(str(directory)) + ')', silent=True, store_history=False)
                 session.directory = directory
             run_id = str(uuid.uuid4())
@@ -130,6 +148,11 @@ class KernelPool:
                 result['error'] = '本次运行达到 5 分钟上限，已中断；变量仍保留。'
             except Exception as exc:
                 result['error'] = str(exc)
+            if PARK_IDLE_KERNEL and await session.manager.is_alive():
+                runtime = self.storage.data_dir / '.kernels'
+                await self._change_cwd(session,
+                    'setattr(get_ipython(), "_fangcun_cwd", __import__("os").getcwd()); '
+                    '__import__("os").chdir(' + repr(str(runtime)) + ')')
             result['status'] = 'done'
             cache = self.storage.note_dir(workspace_id, note_id) / '.cache'
             atomic_write(cache / f'{block_id}.json', encode(result))

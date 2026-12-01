@@ -44,3 +44,28 @@ async def test_persistent_isolated_kernel_images_interrupt_restart(tmp_path):
         assert pool.outputs(ws['id'],'a')['code2']['stdout']=='42\n'
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_windows_idle_kernel_releases_note_folder_and_remembers_cwd(tmp_path, monkeypatch):
+    monkeypatch.setattr('fangcun_server.kernels.PARK_IDLE_KERNEL', True)
+    store = WorkspaceStore(tmp_path / 'data', tmp_path / 'public')
+    workspace = store.create('课程')
+    note = {'id':'a', 'title':'笔记', 'pages':[{'id':'p', 'title':'页', 'blocks':[]}]}
+    workspace = store.save(workspace['id'], workspace['revision'], {**workspace, 'notes':[note]})
+    workspace_id = workspace['id']
+    note_folder = store.note_dir(workspace_id, 'a')
+    (note_folder / 'sub').mkdir()
+    async def emit(*_):
+        pass
+    pool = KernelPool(store, emit)
+    try:
+        first = await pool.run(workspace_id, 'a', 'first', 'import os\nprint(os.getcwd())\nos.chdir("sub")')
+        assert first['stdout'].splitlines() == [str(note_folder)]
+        second = await pool.run(workspace_id, 'a', 'second', 'print(os.getcwd())')
+        assert second['stdout'].splitlines() == [str(note_folder / 'sub')]
+        store.relocate(workspace_id, '改名')
+        moved = await pool.run(workspace_id, 'a', 'third', 'print(os.getcwd())')
+        assert moved['stdout'].splitlines() == [str(store.note_dir(workspace_id, 'a'))]
+    finally:
+        await pool.close()
