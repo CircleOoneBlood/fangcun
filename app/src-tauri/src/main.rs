@@ -49,7 +49,7 @@ fn same_service(port: u16, data: &Path) -> bool {
     health.get("app").and_then(|v| v.as_str()) == Some("fangcun")
         && health.get("version").and_then(|v| v.as_u64()) == Some(1)
         && health.get("courseSyncVersion").and_then(|v| v.as_u64()) == Some(1)
-        && health.get("githubAccountVersion").and_then(|v| v.as_u64()) == Some(1)
+        && health.get("sharedBookVersion").and_then(|v| v.as_u64()) == Some(1)
         && health.get("dataDir").and_then(|v| v.as_str()).map(Path::new) == Some(data)
 }
 // The shell names the content-hashed bundles. Give each shell its own WebKit

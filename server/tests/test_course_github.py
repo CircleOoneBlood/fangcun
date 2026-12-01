@@ -195,7 +195,7 @@ def test_stale_compare_rejected_before_upload_and_non_fast_forward_rejected_afte
         r.push(s, {"n1": NOTE}, {}, "课后修订")
     assert all(call[0] == "GET" for call in r._http.calls)
     r = client(*tip(), ("POST", "/git/blobs", 201, uploaded), *put_changes(fail_patch=True), token="sample")
-    with pytest.raises(CourseGitHubError, match="新提交"):
+    with pytest.raises(CourseGitHubError, match="更新"):
         r.push(s, {"n1": NOTE}, {}, "课后修订")
 
 

@@ -2,10 +2,11 @@ import {useMemo, useState} from 'react';
 import {ArrowsDownUp, Code, FileText, Image as ImageIcon, TextT} from '@phosphor-icons/react';
 import {request} from '../api/client';
 import {compareLines} from './line-diff';
+import {sharingError} from './repositories';
 import type {CourseChange, CourseNote, CoursePage, Side} from './types';
 
-const sides = {base:'上次同步', local:'本机', remote:'仓库'};
-const sourceStatus = {local:'本机更改', remote:'仓库更改', both:'双方均有更改', conflict:'需要选择'};
+const sides = {base:'上次共享', local:'我的笔记', remote:'共享笔记本'};
+const sourceStatus = {local:'我的修改', remote:'共享本的修改', both:'双方均有修改', conflict:'两边都改过'};
 const blockTypes = {markdown:'文本', code:'Python', image:'图片', title:'标题'};
 type Context = {workspaceId: string; previewId: string; noteId: string; pages?:CoursePage[]};
 
@@ -48,7 +49,7 @@ function ImageValue({file, context}:{file:string; context:Context}) {
       const {dataUrl} = await request<{dataUrl:string}>('course.image', {workspaceId:context.workspaceId,previewId:context.previewId,noteId:context.noteId,filename:file.slice(7)});
       if (!/^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(dataUrl)) throw Error('无法预览此图片格式');
       setImage(dataUrl);
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) { setError(sharingError(e)); }
     finally { setLoading(false); }
   }
   return <div className="course-image"><code>{file}</code><button className="course-link" type="button" aria-expanded={open} onClick={toggle}><ImageIcon size={14}/>{open?'收起图片':'查看图片'}</button>
@@ -73,7 +74,7 @@ function Value({value, present, context, field}:{value:unknown; present:boolean;
     const names = new Map<string,string>();
     for (const page of context.pages || []) {
       names.set(page.id, page.title);
-      page.blocks.forEach((b,i)=>names.set(b.id, b.title || `${blockTypes[b.type] || 'Block'} · ${i+1}`));
+      page.blocks.forEach((b,i)=>names.set(b.id, b.title || `${blockTypes[b.type] || '内容块'} · ${i+1}`));
     }
     return <span>{value.length ? value.map(id=>names.get(id)||id).join(' → ') : '空'}</span>;
   }
@@ -81,7 +82,7 @@ function Value({value, present, context, field}:{value:unknown; present:boolean;
     if ('pages' in value || 'blocks' in value || 'source' in value) return <div className="course-entity">
       {typeof value.title === 'string' && <strong>{value.title}</strong>}
       {typeof value.source === 'string' && <Value value={value.source} present context={context}/>}
-      {entries(value.pages ?? value.blocks).map(([key,item],i) => <details key={key}><summary>{String(item.title || (item.type ? (blockTypes[String(item.type)] || 'Block') : '页'))} · {i+1}</summary>
+      {entries(value.pages ?? value.blocks).map(([key,item],i) => <details key={key}><summary>{String(item.title || (item.type ? (blockTypes[String(item.type)] || '内容块') : '页'))} · {i+1}</summary>
         <Value value={item} present context={context}/></details>)}
     </div>;
     if (field==='horizontalFrame') return <span>第 {Number(value.col)+1} 列 · 宽 {String(value.w)} 格</span>;
@@ -100,14 +101,14 @@ function Change({item, choice, choose, context}:{item:CourseChange; choice?:Side
   const asset = [before, after].some(v => typeof v === 'string' && /^assets\/[a-f0-9]+\.(png|jpe?g|gif|webp)$/i.test(v));
   const source = /^(source|markdown|code|text)$/.test(item.field) && !asset &&
     [before, after].every(v => v == null || typeof v === 'string');
-  const noun = {note:'笔记',page:'页',block:'Block'}[item.scope];
+  const noun = {note:'笔记',page:'页',block:'内容块'}[item.scope];
   const existence = item.field === 'existence';
   const label = existence && item.status !== 'conflict' ? (presence[to] ? '新增' : '删除') + noun : item.label || item.field;
   return <article className={`course-change ${item.status === 'conflict'?'course-conflict':''}`}>
     <header><strong>{label}</strong><span>{sourceStatus[item.status]}</span></header>
     {source ? <TextDiff before={presence[from] ? before as string : null} after={presence[to] ? after as string : null} from={sides[from]} to={sides[to]}/> :
       <div className="course-values">{([from, to] as const).map(side => <div key={side}><small>{sides[side]}</small><Value value={item[side]} present={presence[side]} context={context} field={item.field}/></div>)}</div>}
-    {compareSides && <details className="course-base"><summary>上次同步的版本</summary><Value value={item.base} present={item.basePresent} context={context} field={item.field}/></details>}
+    {compareSides && <details className="course-base"><summary>上次共享的版本</summary><Value value={item.base} present={item.basePresent} context={context} field={item.field}/></details>}
     {item.status === 'conflict' && <fieldset className="course-choices"><legend>此次保留</legend>
         {(['local','remote'] as const).map(side => <label key={side}><input type="radio" name={item.key} value={side} checked={choice === side} onChange={() => choose(item.key,side)}/>{sides[side]}{existence && !presence[side] ? '（删除）' : ''}</label>)}
       </fieldset>}
@@ -140,10 +141,10 @@ export function CourseChanges({note, context, choices, choose}:{note:CourseNote;
           const index = page?.blocks?.findIndex(b=>b.id===blockId) ?? -1;
           const block = page?.blocks?.[index];
           const Icon = block?.type==='code' ? Code : block?.type==='image' ? ImageIcon : TextT;
-          return <section className="course-block" key={blockId}><h5><Icon size={13}/>{block?.title || blockTypes[block?.type || ''] || 'Block'}<span>{index >= 0 ? `Block ${index+1}` : blockId}</span></h5>{changes.map(draw)}</section>;
+          return <section className="course-block" key={blockId}><h5><Icon size={13}/>{block?.title || blockTypes[block?.type || ''] || '内容块'}<span>{index >= 0 ? `第 ${index+1} 块` : blockId}</span></h5>{changes.map(draw)}</section>;
         })}
       </section>;
     })}
-    {!note.changes.length && <p className="course-empty"><ArrowsDownUp size={20}/>这篇笔记没有更改。</p>}
+    {!note.changes.length && <p className="course-empty"><ArrowsDownUp size={20}/>两份笔记内容一致。</p>}
   </div>;
 }

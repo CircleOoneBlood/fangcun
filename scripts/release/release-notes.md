@@ -1,4 +1,4 @@
-**GitHub 同步**支持在任意工作区连接自己的 GitHub 仓库。点左侧「GitHub 同步」，用已登录的本机账号或网页登录，选择仓库与要共享的笔记，即可按页和 Block 查看差异、解决冲突、上传或拉取。[使用说明](https://github.com/CircleOoneBlood/fangcun#用-github-同步笔记)
+**笔记共享**支持创建自己的共享笔记本，或用链接加入他人的笔记本。勾选笔记即可查看修改、分享笔记和获取更新。点当前用户名可以换账号。[使用说明](https://github.com/CircleOoneBlood/fangcun#笔记共享)
 
 适用于 x86-64 电脑。安装包含 Python、Jupyter 内核、NumPy、Matplotlib 和 Plotly。
 

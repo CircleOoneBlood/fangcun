@@ -7,15 +7,16 @@ import json
 import secrets
 import time
 
-from .course_github import GitHubCourse, canonical_repository
+from .course_github import GitHubAPI, GitHubCourse, canonical_repository
 from .github_account import GitHubAccount
+from .shared_books import create_shared_book
 from .course_merge import reconcile
 from .course_notes import ID, asset_name, checked_asset, data_url, local_asset, page_index, replace_notes, validate_note
-from .storage import Conflict, StorageError, atomic_write, encode
+from .storage import Conflict, StorageError, atomic_write, contained, encode
 
 
 CONFIG = '.workspace/course-sync.json'
-STALE = '笔记或仓库已更新，请刷新差异再继续'
+STALE = '这篇笔记又有了修改，请重新查看修改后再继续'
 
 
 @dataclass
@@ -42,11 +43,13 @@ class ClientSession:
 
 
 class CourseSync:
-    def __init__(self, store, storage_lock, client_factory=GitHubCourse, *, account=None):
+    def __init__(self, store, storage_lock, client_factory=GitHubCourse, *, account=None, book_creator=create_shared_book):
         self.store = store
         self.storage_lock = storage_lock
         self.client_factory = client_factory
-        self.account = account if account is not None else GitHubAccount()
+        self.account = account if account is not None else GitHubAccount(data_dir=store.data_dir)
+        self.book_creator = book_creator
+        self.identity_write_lock = asyncio.Lock()
         self.clients = {}
         self.previews = {}
         self.locks = {}
@@ -64,6 +67,20 @@ class CourseSync:
                                         and session.authenticated)}
         if 'authMode' in config:
             result.update(authMode=config['authMode'], accountLogin=config.get('accountLogin', ''))
+        repo = config['repository']
+        if repo:
+            owner, name = repo.split('/', 1)
+            client = session.client if session and session.repository == repo else None
+            result.update(displayName=getattr(client, 'book_name', None) or config.get('displayName') or name,
+                          owner=owner, shareUrl=f'https://github.com/{repo}')
+            visibility = getattr(client, 'book_private', None)
+            if visibility is None:
+                visibility = config.get('private')
+            if isinstance(visibility, bool):
+                result['private'] = visibility
+            admin = getattr(client, 'book_can_admin', None)
+            if isinstance(admin, bool) and result['authenticated']:
+                result['canAdmin'] = admin
         return result
 
     def _session(self, repo, token, mode):
@@ -73,7 +90,7 @@ class CourseSync:
     async def _client(self, wid, config):
         repo = config['repository']
         if not repo:
-            raise StorageError('请先连接 GitHub 仓库')
+            raise StorageError('请先打开共享笔记本')
         session = self.clients.get(wid)
         mode = config.get('authMode')
         if mode == 'github':
@@ -81,7 +98,7 @@ class CourseSync:
             if not login or login.casefold() != config.get('accountLogin', '').casefold():
                 self.clients.pop(wid, None)
                 self.previews.pop(wid, None)
-                raise StorageError('本机 GitHub 账号已切换或退出，请重新连接仓库。')
+                raise StorageError('账号已切换或退出，请用当前账号重新打开共享笔记本。')
             fingerprint = hashlib.sha256(token.encode()).digest()
             if (not session or session.repository != repo or session.mode != mode
                     or session.fingerprint != fingerprint):
@@ -96,37 +113,95 @@ class CourseSync:
         repo = canonical_repository(payload.get('repository'))
         token = payload.get('token', '')
         if not isinstance(token, str) or len(token) > 4096 or any(ord(c) < 32 for c in token):
-            raise StorageError('GitHub 令牌格式不正确')
+            raise StorageError('个人访问令牌格式不正确')
         token = token.strip()
         mode = payload.get('authMode', 'token' if token else 'anonymous')
         login = ''
         if mode == 'github':
             login, token = await asyncio.to_thread(self.account.credentials)
             if not login:
-                raise StorageError('请先在本机登录 GitHub。')
-            expected = payload.get('accountLogin')
-            if expected is not None and (not isinstance(expected, str) or login.casefold() != expected.casefold()):
-                raise StorageError('本机 GitHub 账号已切换，请刷新仓库列表再连接。')
+                raise StorageError('请先登录自己的账号。')
+            self._check_identity(payload, login)
         elif mode == 'anonymous':
             token = ''
         elif mode != 'token' or not token:
             raise StorageError('请选择有效的登录方式或填写 GitHub 令牌。')
         session = self._session(repo, token, mode)
         await asyncio.to_thread(session.client.tip)
-        next_config = dict(config) if repo == config['repository'] else {
-            'repository': repo, 'selected': [], 'base': {}, 'blobs': {}}
+        return await self._bind(wid, config, session, login, 'authMode' in payload)
+
+    @staticmethod
+    def _check_identity(payload, login):
+        expected = payload.get('accountLogin')
+        if expected is not None and (not isinstance(expected, str) or login.casefold() != expected.casefold()):
+            raise StorageError('账号已切换，请核对当前账号后再试。')
+
+    async def _bind(self, wid, config, session, login, remember_mode):
+        next_config = await self._disk(self._remember_book, wid, config, session, login, remember_mode)
+        self.clients[wid] = session
+        self.previews.pop(wid, None)
+        return self._status(wid, next_config)
+
+    @staticmethod
+    def _history_path(root, book):
+        key = hashlib.sha256(book.encode()).hexdigest()
+        return contained(root, '.workspace/shared-books/' + key + '.json')
+
+    def _remember_book(self, wid, config, session, login, remember_mode):
+        # Opening another notebook must not turn an old deletion into a new
+        # local note when the user returns. Keep each book's last common base.
+        if self._config(wid) != config:
+            raise Conflict('打开的共享笔记本或所选笔记已变更，请重新查看修改')
+        root = self.store.root(wid)
+        repo = session.repository
+        if repo == config['repository']:
+            next_config = dict(config)
+        else:
+            saved_file = self._history_path(root, repo)
+            if saved_file.is_file():
+                next_config = json.loads(saved_file.read_text(encoding='utf-8'))
+                if next_config.get('repository') != repo:
+                    raise StorageError('这本笔记的上次共享记录无法识别')
+            else:
+                next_config = {'repository': repo, 'selected': [], 'base': {}, 'blobs': {}}
         next_config.pop('accountLogin', None)
-        if 'authMode' in payload:
-            next_config['authMode'] = mode
+        if remember_mode:
+            next_config['authMode'] = session.mode
         else:
             next_config.pop('authMode', None)
         if login:
             next_config['accountLogin'] = login
+        if getattr(session.client, 'book_name', None):
+            next_config['displayName'] = session.client.book_name
+        if isinstance(getattr(session.client, 'book_private', None), bool):
+            next_config['private'] = session.client.book_private
         if next_config != config:
-            await self._disk(self._store_config, wid, next_config, config)
-        self.clients[wid] = session
-        self.previews.pop(wid, None)
-        return self._status(wid, next_config)
+            if config['repository'] and repo != config['repository']:
+                # Archive before changing the active pointer. An interrupted
+                # switch can always be retried from the authoritative config.
+                saved = {key: config[key] for key in ('repository', 'selected', 'base', 'blobs') if key in config}
+                atomic_write(self._history_path(root, config['repository']), encode(saved))
+            self._store_config(wid, next_config, config)
+        return next_config
+
+    async def _create_book(self, wid, config, payload):
+        visibility = payload.get('visibility', 'private')
+        if visibility not in ('private', 'public'):
+            raise StorageError('请选择笔记本的可见范围')
+        login, token = await asyncio.to_thread(self.account.credentials)
+        if not login or not token:
+            raise StorageError('请先登录，再创建自己的共享笔记本')
+        self._check_identity(payload, login)
+        book = await asyncio.to_thread(self.book_creator, GitHubAPI(token), login, payload.get('name'), visibility == 'private')
+        session = self._session(canonical_repository(book['repository']), token, 'github')
+        session.client.book_name = book['displayName']
+        session.client.book_private = book['private']
+        session.client.book_can_admin = True
+        try:
+            status = await self._bind(wid, config, session, login, True)
+            return {**status, 'created': book['created']}
+        except (Conflict, OSError) as error:
+            raise Conflict(f'共享笔记本「{book["displayName"]}」已经存在。本机未能打开，请从已有笔记本中选择它。') from error
 
     async def _disk(self, func, *args):
         async with self.storage_lock:
@@ -135,9 +210,18 @@ class CourseSync:
     async def request(self, kind, payload):
         if kind == 'course.account':
             return await asyncio.to_thread(self.account.info)
+        if kind == 'course.accounts':
+            return await asyncio.to_thread(self.account.accounts)
+        if kind == 'course.switchAccount':
+            async with self.identity_write_lock:
+                return await asyncio.to_thread(self.account.switch, payload.get('login'))
         if kind == 'course.repositories':
             return await asyncio.to_thread(self.account.repositories, payload.get('page', 1))
         if kind == 'course.login':
+            if 'addAccount' in payload:
+                if type(payload['addAccount']) is not bool:
+                    raise StorageError('登录参数无效')
+                return await asyncio.to_thread(self.account.login, add_account=payload['addAccount'])
             return await asyncio.to_thread(self.account.login)
         wid = payload.get('workspaceId')
         if not isinstance(wid, str) or not ID.fullmatch(wid):
@@ -155,6 +239,9 @@ class CourseSync:
                 return self._status(wid, config)
             if kind == 'course.connect':
                 return await self._connect(wid, config, payload)
+            if kind == 'course.createBook':
+                async with self.identity_write_lock:
+                    return await self._create_book(wid, config, payload)
             if kind == 'course.disconnect':
                 await self._disk(self._disconnect, wid)
                 self.clients.pop(wid, None)
@@ -180,24 +267,30 @@ class CourseSync:
                 raw = await self._asset(wid, p, client, nid, name)
                 return {'dataUrl': data_url(name, raw)}
             if kind == 'course.apply':
-                return await self._apply(wid, p, client, config, payload)
-            raise StorageError('不支持的同步操作')
+                async with self.identity_write_lock:
+                    client = await self._client(wid, config)
+                    return await self._apply(wid, p, client, config, payload)
+            raise StorageError('此笔记共享操作不可用')
 
     def _store_config(self, wid, config, expected=None):
         if expected is not None and self._config(wid) != expected:
-            raise Conflict('仓库连接或共享选择已变更，请重新预览')
+            raise Conflict('打开的共享笔记本或所选笔记已变更，请重新查看修改')
         atomic_write(self.store.root(wid) / CONFIG, encode(config))
 
     def _check_config(self, wid, p):
         if hashlib.sha256(encode(self._config(wid))).digest() != p.config_digest:
-            raise Conflict('仓库连接或共享选择已变更，请重新预览')
+            raise Conflict('打开的共享笔记本或所选笔记已变更，请重新查看修改')
 
     def _disconnect(self, wid):
-        (self.store.root(wid) / CONFIG).unlink(missing_ok=True)
+        root = self.store.root(wid)
+        active = self._config(wid)['repository']
+        if active:
+            self._history_path(root, active).unlink(missing_ok=True)
+        (root / CONFIG).unlink(missing_ok=True)
 
     def _preview(self, wid, config, remote, selected):
         if self._config(wid) != config:
-            raise Conflict('仓库连接或共享选择已变更，请重新预览')
+            raise Conflict('打开的共享笔记本或所选笔记已变更，请重新查看修改')
         root = self.store.root(wid)
         revision = self.store.revision(root)
         selection = config['selected'] if selected is None else selected
@@ -245,7 +338,7 @@ class CourseSync:
         p = Preview(secrets.token_urlsafe(18), now + 1800, revision, hashlib.sha256(encode(config)).digest(), selection, base,
                     config.get('blobs', {}), local, files, remote)
         self.previews[wid] = p
-        return {'repository': config['repository'], 'head': remote.head, 'branch': remote.branch,
+        return {**self._status(wid, config), 'head': remote.head, 'branch': remote.branch,
                 'revision': revision, 'previewId': p.key, 'selected': selection, 'notes': result}
 
     async def _asset(self, wid, p, client, nid, name):
@@ -255,7 +348,7 @@ class CourseSync:
         if (nid, name) not in source.assets:
             previous = p.historic_assets.get(nid, {}).get(name)
             if not previous:
-                raise StorageError('共享仓库缺少所引用的图片，请让上传者重新上传')
+                raise StorageError('共享笔记本中缺少图片，请让分享者再分享一次')
             source = copy(source)
             source.assets = {(nid, name): previous}
         raw = await asyncio.to_thread(client.asset, source, nid, name)
@@ -265,11 +358,11 @@ class CourseSync:
         direction = payload.get('direction')
         choices = payload.get('choices', {})
         if direction not in ('pull', 'push') or not isinstance(choices, dict):
-            raise StorageError('同步参数无效')
+            raise StorageError('笔记共享操作无效')
         if not p.selected:
-            raise StorageError('请先选择要共享的笔记')
+            raise StorageError('请先勾选要分享或获取的笔记')
         if direction == 'push' and not self._status(wid, config)['authenticated']:
-            raise StorageError('请连接拥有写入权限的 GitHub 账号，或在仓库连接中填写令牌')
+            raise StorageError('当前身份只能阅读。请用有编辑权限的账号打开这个共享笔记本。')
         if await asyncio.to_thread(client.tip) != (p.remote.branch, p.remote.head):
             raise Conflict(STALE)
         merged, conflicts, incoming, outgoing = {}, set(), {}, {}
@@ -285,7 +378,7 @@ class CourseSync:
         if any(choices.get(key) not in ('local', 'remote') for key in conflicts):
             raise StorageError('请为每一处冲突选择保留的版本')
         if any(value not in ('local', 'remote') for value in choices.values()):
-            raise StorageError('冲突选择无效')
+            raise StorageError('所选的笔记版本无效')
 
         # Only referenced content is materialised, even if a note directory also
         # contains cached outputs or private attachments.
@@ -322,7 +415,7 @@ class CourseSync:
                     elif key in p.remote.assets:
                         refs[name] = p.remote.assets[key]
                     else:
-                        raise StorageError('共享仓库缺少所引用的图片')
+                        raise StorageError('共享笔记本中缺少这张图片')
                 next_state['blobs'][nid] = refs
         next_state['selected'] = [n for n in p.selected if n in next_state['base'] or merged[n] is not None]
         plan = await self._disk(self._prepare, wid, p, incoming, blobs)
@@ -337,7 +430,7 @@ class CourseSync:
             # base, including when GitHub committed before a local edit or disk error.
             self.previews.pop(wid, None)
             if direction == 'push' and outgoing:
-                raise Conflict('GitHub 已收到提交，本地更新未完成。请刷新差异后拉取，当前本地编辑仍保留。') from error
+                raise Conflict('笔记已分享，本机更新未完成。请先查看修改，再获取更新；你的本机编辑仍保留。') from error
             raise
         self.previews.pop(wid, None)
         return {'status': self._status(wid, next_state), 'changed': len(set(incoming) | set(outgoing)), 'revision': rev}

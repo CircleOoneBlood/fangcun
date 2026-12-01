@@ -231,7 +231,7 @@ def create_app(data_dir, project_root, port=8765):
         })
 
     async def health(request):
-        return JSONResponse({'ok': True, 'version': 1, 'courseSyncVersion': 1, 'githubAccountVersion': 1, 'app': 'fangcun',
+        return JSONResponse({'ok': True, 'version': 1, 'courseSyncVersion': 1, 'githubAccountVersion': 1, 'sharedBookVersion': 1, 'app': 'fangcun',
                              'dataDir': str(storage.data_dir), 'projectRoot': str(project_root)})
 
     async def clean_previews():

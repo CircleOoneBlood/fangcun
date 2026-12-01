@@ -1,133 +1,80 @@
-import {useEffect, useRef, useState} from 'react';
-import {ArrowsClockwise, GithubLogo, Plugs} from '@phosphor-icons/react';
-import {request} from '../api/client';
+import {useState} from 'react';
+import {BookOpen, Notebook, Plus} from '@phosphor-icons/react';
 import {RepositoryPicker} from './RepositoryPicker';
 import type {AuthMode, ConnectionInput, CourseStatus, GitHubAccount} from './types';
 
-type Props = {
-  workspaceId:string; status:CourseStatus; disabled:boolean;
-  onConnect:(data:ConnectionInput)=>Promise<void>; onDisconnect:()=>Promise<void>; onBack:()=>void;
+export type NewBook={name:string;visibility:'private'|'public';accountLogin:string};
+type Props={
+  workspaceId:string; status:CourseStatus; disabled:boolean; account:GitHubAccount|null;
+  onAccounts:()=>void; onCreate:(book:NewBook)=>Promise<void>; onConnect:(data:ConnectionInput)=>Promise<void>;
+  onDisconnect:()=>Promise<void>; onBack?:()=>void;
 };
-type DeviceLogin = {verificationUrl:string;userCode:string;login:string|null};
 
-export function GitHubConnection({workspaceId,status,disabled,onConnect,onDisconnect,onBack}:Props) {
-  const [account,setAccount]=useState<GitHubAccount|null>(null);
+export function GitHubConnection({workspaceId,status,disabled,account,onAccounts,onCreate,onConnect,onDisconnect,onBack}:Props) {
+  const [tab,setTab]=useState<'open'|'create'>('open');
   const [repository,setRepository]=useState(status.repository || '');
-  const [mode,setMode]=useState<AuthMode>('github');
-  const [more,setMore]=useState(false);
+  const [name,setName]=useState('');
+  const [visibility,setVisibility]=useState<'private'|'public'>('private');
+  const [method,setMethod]=useState<'default'|'anonymous'|'token'>('default');
   const [token,setToken]=useState('');
   const [confirmDisconnect,setConfirmDisconnect]=useState(false);
-  const [login,setLogin]=useState<DeviceLogin|null>(null);
-  const [starting,setStarting]=useState(false);
-  const [checking,setChecking]=useState(false);
-  const [timeout,setTimeoutReached]=useState(false);
-  const [error,setError]=useState('');
-  const [refresh,setRefresh]=useState(0);
-  const alive=useRef(true);
-  const busy=disabled||starting;
-  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
-
-  useEffect(()=>{
-    let active=true;
-    setChecking(true);setError('');
-    request<GitHubAccount>('course.account',{workspaceId}).then(value=>{
-      if (!active) return;
-      setAccount(value);
-      if (value.login) {setLogin(null);setTimeoutReached(false);}
-    }).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setChecking(false);});
-    return()=>{active=false;};
-  },[workspaceId,refresh]);
-
-  useEffect(()=>{
-    if (!login || account?.login || timeout) return;
-    let active=true;
-    const until=Date.now()+5*60_000;
-    let timer:ReturnType<typeof setTimeout>;
-    async function poll(){
-      try {
-        const value=await request<GitHubAccount>('course.account',{workspaceId});
-        if (!active) return;
-        setAccount(value);
-        if (value.login) {setLogin(null);setError('');return;}
-      } catch(e) { if(active)setError((e as Error).message); }
-      if (!active) return;
-      if (Date.now()>=until) { setTimeoutReached(true);return; }
-      timer=setTimeout(poll,4000);
-    }
-    timer=setTimeout(poll,4000);
-    return()=>{active=false;clearTimeout(timer);};
-  },[workspaceId,login,account?.login,timeout]);
-
-  async function signIn(){
-    if(busy)return;
-    setStarting(true);setError('');setLogin(null);setTimeoutReached(false);
-    try {
-      const info=await request<DeviceLogin>('course.login',{workspaceId});
-      if(!alive.current)return;
-      if(info.login){setAccount({available:true,login:info.login});setRefresh(n=>n+1);return;}
-      const link=new URL(info.verificationUrl);
-      if (link.origin!=='https://github.com' || link.username || link.password || link.pathname!=='/login/device' || !info.userCode) {
-        throw Error('无法取得 GitHub 授权页面，请重新登录。');
-      }
-      setLogin(info);
-    }catch(e){if(alive.current)setError((e as Error).message);}
-    finally{if(alive.current)setStarting(false);}
-  }
-  function closeOther(){
-    setMore(false);setMode('github');setToken('');
-  }
+  const mode:AuthMode=method==='default' ? (account?.login?'github':'anonymous') : method;
+  const canOpen=repository.trim() && (method!=='default'||Boolean(account)) && (mode!=='token'||token.trim());
   async function submit(event:React.FormEvent){
     event.preventDefault();
-    if(busy||!repository.trim()||(mode==='github'&&!account?.login)||(mode==='token'&&!token.trim()))return;
+    if(disabled) return;
+    if(tab==='create') {
+      if(name.trim()&&account?.login)await onCreate({name:name.trim(),visibility,accountLogin:account.login});
+      return;
+    }
+    if(!canOpen)return;
     const input:ConnectionInput={repository:repository.trim(),authMode:mode};
     if(mode==='token')input.token=token.trim();
     if(mode==='github')input.accountLogin=account.login;
     setToken('');
     await onConnect(input);
   }
-
-  return <form className="course-form" onSubmit={submit}>
-    <div className="gh-account">
-      <GithubLogo size={24} aria-hidden="true"/>
-      <div><span>GitHub 账号</span><strong>{account?.login?'@'+account.login:checking?'正在读取账号…':account?.available===false?'未检测到 GitHub CLI':'未登录'}</strong></div>
-      <button type="button" className="course-link" disabled={busy||checking} title="刷新 GitHub 账号" aria-label="刷新 GitHub 账号" onClick={()=>setRefresh(n=>n+1)}><ArrowsClockwise size={16}/></button>
+  return <form className="course-form book-form" onSubmit={submit}>
+    <div className="book-switch" role="group" aria-label="选择笔记本操作">
+      <button type="button" disabled={disabled} aria-pressed={tab==='open'} onClick={()=>setTab('open')}><BookOpen size={17}/>打开已有笔记本</button>
+      <button type="button" disabled={disabled} aria-pressed={tab==='create'} onClick={()=>setTab('create')}><Plus size={16}/>新建共享笔记本</button>
     </div>
-    {!account?.login && <div className="gh-signin">
-      {account?.available===false?<p className="course-hint"><a className="course-token-link" href="https://cli.github.com/" target="_blank" rel="noopener noreferrer">安装 GitHub CLI</a> 后刷新账号，或使用下方的其他连接方式。</p>:
-        !checking&&!login&&<button className="course-button" type="button" onClick={signIn} disabled={busy}>{starting?'正在启动登录…':'登录 GitHub'}</button>}
-      {login&&<div className="gh-authorization"><p>在 <a href={login.verificationUrl} className="course-token-link" target="_blank" rel="noopener noreferrer">GitHub 授权页面</a> 输入一次性代码</p>
-        <code aria-label="GitHub 一次性代码">{login.userCode}</code>
-        <p role="status">{timeout?'授权等待已结束，可刷新账号或重新登录。':'等待浏览器授权…'}</p>
-        {timeout&&<button className="course-link" type="button" onClick={signIn} disabled={busy}>重新登录</button>}
-      </div>}
-    </div>}
-    {error && <p className="gh-error" role="alert">{error}</p>}
-    <RepositoryPicker key={mode+'/'+(account?.login||'')} workspaceId={workspaceId} login={mode==='github'?account?.login:null}
-      value={repository} onChange={setRepository} disabled={disabled}/>
-    <details className="gh-other" open={more} onToggle={e=>{
-      const open=e.currentTarget.open;
-      if(!open)closeOther();else setMore(true);
-    }}>
-      <summary>其他连接方式</summary>
-      <fieldset className="gh-modes" disabled={disabled}><legend>连接身份</legend>
-        <label><input type="radio" name="github-connection-mode" checked={mode==='github'} onChange={()=>{setMode('github');setToken('');}}/>GitHub 账号</label>
-        <label><input type="radio" name="github-connection-mode" checked={mode==='anonymous'} onChange={()=>{setMode('anonymous');setToken('');}}/>匿名读取公开仓库</label>
-        <label><input type="radio" name="github-connection-mode" checked={mode==='token'} onChange={()=>setMode('token')}/>个人访问令牌</label>
+    {tab==='open'?<>
+      <RepositoryPicker key={mode+'/'+(account?.login||'')} workspaceId={workspaceId} login={mode==='github'?account?.login:null}
+        connected={status.repository} connectedTitle={status.displayName} value={repository} onChange={setRepository} disabled={disabled}/>
+      {!account?.login && account && <p className="course-hint">公开笔记本可直接查看。打开私密笔记本或分享自己的笔记，需要 <button type="button" className="course-link" onClick={onAccounts}>登录账号</button>。</p>}
+      <details className="gh-other" onToggle={e=>{if(!e.currentTarget.open){setMethod('default');setToken('');}}}>
+        <summary>其他打开方式</summary>
+        <fieldset className="gh-modes" disabled={disabled}><legend>访问方式</legend>
+          <label><input type="radio" name="share-method" checked={method==='default'} onChange={()=>{setMethod('default');setToken('');}}/>{account?.login?'使用当前账号':'默认方式'}</label>
+          <label><input type="radio" name="share-method" checked={method==='anonymous'} onChange={()=>{setMethod('anonymous');setToken('');}}/>只查看公开笔记本</label>
+          <label><input type="radio" name="share-method" checked={method==='token'} onChange={()=>setMethod('token')}/>使用 GitHub 访问令牌</label>
+        </fieldset>
+        {mode==='token'&&<div className="gh-token">
+          <label>个人访问令牌<input type="password" value={token} onChange={e=>setToken(e.target.value)} disabled={disabled} autoComplete="off" spellCheck={false}/></label>
+          <p className="course-hint">在 GitHub 为目标笔记本选择 Contents 读取或读写权限。令牌仅用于本次会话。 <a className="course-token-link" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">创建令牌</a></p>
+          <details className="course-token-help"><summary>受邀协作者的授权</summary><p>个人项目受邀协作者或组织外部协作者，可在允许时使用 classic 令牌。公开项目选 <code>public_repo</code>，私密项目选 <code>repo</code>。</p>
+            <a className="course-token-link" href="https://github.com/settings/tokens/new" target="_blank" rel="noopener noreferrer">在 GitHub 创建 classic 令牌</a>
+          </details>
+        </div>}
+      </details>
+    </>:<>
+      <label>笔记本名称<input type="text" value={name} onChange={e=>setName(e.target.value)} placeholder="例如：读书笔记" disabled={disabled} required/></label>
+      <fieldset className="book-visibility" disabled={disabled}><legend>谁可以查看</legend>
+        <label><input type="radio" name="book-visibility" checked={visibility==='private'} onChange={()=>setVisibility('private')}/>仅受邀的人</label>
+        <label><input type="radio" name="book-visibility" checked={visibility==='public'} onChange={()=>setVisibility('public')}/>所有人</label>
       </fieldset>
-      {mode==='token'&&<div className="gh-token">
-        <label>GitHub 个人访问令牌<input type="password" value={token} onChange={e=>setToken(e.target.value)} disabled={disabled} placeholder="github_pat_…" autoComplete="off" spellCheck={false}/></label>
-        <p className="course-hint">为仓库选择 Contents 读取或读写权限。令牌仅用于本次应用会话。 <a className="course-token-link" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">在 GitHub 创建令牌</a></p>
-        <details className="course-token-help"><summary>受邀协作者的令牌</summary><p>个人仓库的受邀协作者和组织仓库的外部协作者，需要在仓库允许使用 classic 令牌时选择该类型。公开仓库选 <code>public_repo</code>，私有仓库选 <code>repo</code>。</p>
-          <a className="course-token-link" href="https://github.com/settings/tokens/new" target="_blank" rel="noopener noreferrer">在 GitHub 创建 classic 令牌</a>
-        </details>
-      </div>}
-    </details>
-    {confirmDisconnect&&<p className="course-hint">断开会清除这个工作区的共享选择和上次同步记录。已共享的笔记仍保存在 GitHub 仓库。</p>}
+      <p className="course-hint">创建后，在本机勾选要分享的笔记。</p>
+      {!account?.login && <button type="button" className="course-link" onClick={onAccounts}>登录后创建共享笔记本</button>}
+    </>}
+    {confirmDisconnect&&<p className="course-hint">移除关联会清除本机的共享选择和上次共享记录。笔记本里的内容会保留。</p>}
     <div className="course-form-actions">
-      {status.repository&&<button type="button" className="course-link" disabled={busy} onClick={()=>confirmDisconnect?onDisconnect():setConfirmDisconnect(true)}><Plugs size={15}/>{confirmDisconnect?'确认断开':'断开连接'}</button>}
+      {status.repository&&<button type="button" className="course-link" disabled={disabled} onClick={()=>confirmDisconnect?onDisconnect():setConfirmDisconnect(true)}>{confirmDisconnect?'确认移除':'移除关联'}</button>}
       <div className="course-spacer"/>
-      {status.repository&&<button type="button" className="course-button" disabled={busy} onClick={onBack}>返回对比</button>}
-      <button type="submit" className="course-button primary" disabled={busy||!repository.trim()||(mode==='github'&&!account?.login)||(mode==='token'&&!token.trim())}>{status.repository?'保存连接':'连接仓库'}</button>
+      {onBack&&<button type="button" className="course-button" disabled={disabled} onClick={onBack}>返回</button>}
+      <button type="submit" className="course-button primary" disabled={disabled||(tab==='create'?(!name.trim()||!account?.login):!canOpen)}>
+        {tab==='create'?<><Notebook size={15}/>创建笔记本</>:'打开笔记本'}
+      </button>
     </div>
   </form>;
 }

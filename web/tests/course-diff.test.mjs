@@ -37,3 +37,26 @@ test('a fresh account list replaces old results; further pages refresh duplicate
  assert.deepEqual(updateRepositoryPage(prior,2,incoming),[incoming[0],prior[1],incoming[1]]);
  assert.equal(prior[0].canPush,false);
 });
+
+test('book selection hides unmarked projects and includes a previously connected legacy book', async()=>{
+  const {availableBooks,bookTitle,matchingRepositories}=await import('../src/course/repositories.js');
+  const entries=[
+    {fullName:'Alice/tools',name:'tools',isNotebook:false},
+    {fullName:'Alice/study-abc',name:'study-abc',displayName:'数学小组',isNotebook:true},
+    {fullName:'Bob/legacy',isNotebook:false}
+  ];
+  assert.deepEqual(availableBooks(entries,'bob/LEGACY'),entries.slice(1));
+  assert.deepEqual(availableBooks(entries,''),entries.slice(1,2));
+  assert.equal(bookTitle(entries[1]),'数学小组');
+  assert.equal(bookTitle(entries[2]),'legacy');
+  assert.deepEqual(matchingRepositories(entries,'数学'),[entries[1]]);
+});
+test('joining uses a shareable link with no credential or writable file path', async()=>{
+  const {joinLink,sharingError}=await import('../src/course/repositories.js');
+  assert.equal(joinLink('Alice/book-one'),'https://github.com/Alice/book-one');
+  assert.equal(joinLink('https://github.com/Alice/book-one/'),'https://github.com/Alice/book-one');
+  for (const bad of ['','https://token@github.com/Alice/book-one','https://example.com/Alice/book-one','Alice/name/file']) {
+    assert.equal(joinLink(bad),'');
+  }
+  assert.equal(sharingError(new Error('远端已变化，请重新查看差异再上传。')),'共享本已变化，请重新查看修改再分享。');
+});

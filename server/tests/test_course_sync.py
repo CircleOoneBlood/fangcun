@@ -171,16 +171,17 @@ async def test_stale_revision_retry_after_remote_succeeded_and_session_restart(t
     assert remote.writes == 0
     p = await a.call('preview')
     remote.on_push = lambda: a.set_notes([note('shared', '测试', 'concurrent draft')])
-    with pytest.raises(Conflict, match='GitHub 已收到'):
+    with pytest.raises(Conflict, match='笔记已分享'):
         await a.apply(p, 'push')
     remote.on_push = None
     assert a.notes()[0]['pages'][0]['blocks'][0]['source'] == 'concurrent draft'
     assert remote.notes['shared']['pages'][0]['blocks'][0]['source'] == 'second'
     a.sync = CourseSync(a.store, asyncio.Lock(), lambda *args: remote)
     status = await a.call('status')
-    assert status == {'selected': ['shared'], 'authenticated': False, 'repository': 'school/class'}
+    assert status == {'selected': ['shared'], 'authenticated': False, 'repository': 'school/class',
+                      'displayName': 'class', 'owner': 'school', 'shareUrl': 'https://github.com/school/class'}
     p = await a.call('preview')
-    with pytest.raises(StorageError, match='令牌'):
+    with pytest.raises(StorageError, match='编辑权限'):
         await a.apply(p, 'push')
     await a.call('disconnect')
     assert not (await a.call('status'))['repository'] and a.notes()
@@ -280,8 +281,8 @@ async def test_github_identity_persists_but_switching_accounts_requires_reconnec
     preview = await student.call('preview')
     account.login_name = 'Bob'
     status = await student.call('status')
-    assert not status['authenticated'] and status['needsReconnect'] and '重新连接' in status['authNotice']
-    with pytest.raises(StorageError, match='重新连接'):
+    assert not status['authenticated'] and status['needsReconnect'] and '重新打开' in status['authNotice']
+    with pytest.raises(StorageError, match='重新打开'):
         await student.apply(preview, 'push')
     assert remote.writes == 1 and remote.notes['n']['pages'][0]['blocks'][0]['source'] == 'v1'
     with pytest.raises(StorageError, match='已切换'):
@@ -312,3 +313,96 @@ async def test_token_and_anonymous_modes_preserve_legacy_shared_paths(tmp_path):
     assert {n['id']: n['path'] for n in s.notes()} == {'prior': '课程共享/原有笔记.note', 'new': '共享笔记/新增笔记.note'}
     config = (s.store.root(s.wid) / CONFIG).read_text()
     assert 'temporary-test-secret' not in config and 'ignored' not in config
+
+
+@pytest.mark.asyncio
+async def test_create_share_join_and_switch_identities(tmp_path):
+    books, remotes = {}, {}
+
+    class Accounts:
+        def __init__(self, login):
+            self.name = login
+
+        def info(self):
+            return {'login': self.name, 'available': True}
+
+        def accounts(self):
+            return {'login': self.name, 'accounts': [{'login': n, 'active': n == self.name} for n in ('Alice', 'Bob')]}
+
+        def switch(self, login):
+            assert login in ('Alice', 'Bob')
+            self.name = login
+            return self.info()
+
+        def login(self, add_account=False):
+            assert add_account
+            return {'loginAttempt': 'example', 'userCode': 'ABCD-EFGH', 'verificationUrl': 'https://github.com/login/device'}
+
+        def credentials(self):
+            return self.name, 'fake-auth-for-' + self.name
+
+    def create(_api, login, name, private):
+        key = login.lower() + '/fangcun-example'
+        if key not in books:
+            books[key] = {'repository': key, 'displayName': name, 'private': private,
+                          'url': 'https://github.com/' + key, 'created': True}
+            remotes[key] = Remote()
+        return books[key]
+
+    def client(repo, token):
+        remote = remotes[repo]
+        remote.book_name = books[repo]['displayName']
+        remote.book_private = books[repo]['private']
+        remote.book_can_admin = token == 'fake-auth-for-Alice'
+        return remote
+
+    a, b = [Student(tmp_path / n, None) for n in ('one', 'two')]
+    for s, who in ((a, 'Alice'), (b, 'Bob')):
+        s.sync = CourseSync(s.store, asyncio.Lock(), client, account=Accounts(who), book_creator=create)
+    a.set_notes([note('shared', '读书笔记', 'p. 42'), note('own', '自己的草稿', 'private')])
+    with pytest.raises(StorageError, match='已切换'):
+        await a.call('createBook', name='读书小组', accountLogin='Bob')
+    with pytest.raises(StorageError, match='可见范围'):
+        await a.call('createBook', name='读书小组', visibility='typo')
+    assert not books
+    book = await a.call('createBook', name='读书小组', accountLogin='Alice')
+    assert book['displayName'] == '读书小组' and book['private'] and book['canAdmin']
+    assert book['selected'] == [] and not remotes[book['repository']].notes
+    await a.apply(await a.call('preview', selected=['shared']), 'push')
+    again = await a.call('createBook', name='读书小组', accountLogin='Alice')
+    assert again['shareUrl'] == book['shareUrl'] and again['selected'] == ['shared'] and len(books) == 1
+    joined = await b.call('connect', repository=book['shareUrl'], authMode='github', accountLogin='Bob')
+    assert joined['displayName'] == '读书小组' and joined['private'] and not joined['canAdmin']
+    p = await b.call('preview', selected=['shared'])
+    assert p['displayName'] == book['displayName'] and p['shareUrl'] == book['shareUrl']
+    await b.apply(p, 'pull')
+    assert [(n['id'], n['title']) for n in b.notes()] == [('shared', '读书笔记')]
+    assert (await b.call('accounts'))['login'] == 'Bob'
+    assert (await b.call('login', addAccount=True))['loginAttempt'] == 'example'
+    p = await b.call('preview')
+    await b.call('switchAccount', login='Alice')
+    with pytest.raises(StorageError, match='重新打开'):
+        await b.apply(p, 'push')
+    assert remotes[book['repository']].writes == 1
+
+
+@pytest.mark.asyncio
+async def test_reopening_a_book_uses_its_own_selection_and_common_version(tmp_path):
+    first, second = Remote(), Remote()
+    a = Student(tmp_path, first)
+    a.sync = CourseSync(a.store, asyncio.Lock(), lambda address, token: {'club/first': first, 'club/second': second}[address])
+    a.set_notes([note('one', '读书笔记', '原稿'), note('private', '自己的草稿', '个人')])
+    await a.call('connect', repository='club/first', token='fake')
+    await a.apply(await a.call('preview', selected=['one']), 'push')
+    status = await a.call('connect', repository='club/second', token='fake')
+    assert status['selected'] == [] and not second.notes
+    # Someone deleted the note while the reader had another notebook open.
+    first.notes.clear()
+    first.head = 'peer-removed'
+    status = await a.call('connect', repository='club/first', token='fake')
+    assert status['selected'] == ['one']
+    p = await a.call('preview')
+    row = next(n for n in p['notes'] if n['id'] == 'one')
+    assert row['changes'][0]['status'] == 'remote'
+    await a.apply(p, 'pull')
+    assert [n['id'] for n in a.notes()] == ['private']

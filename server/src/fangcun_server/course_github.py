@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import re
+import unicodedata
 from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
@@ -29,6 +30,22 @@ class CourseGitHubError(ValueError):
         self.empty = empty
 
 
+BOOK_MARKER = "方寸共享笔记本 · "
+
+
+def shared_book_name(repository):
+    """Read the display marker from a GitHub repository response (including list rows)."""
+    description = repository.get("description") if isinstance(repository, dict) else None
+    if not isinstance(description, str) or not description.startswith(BOOK_MARKER):
+        return None
+    name = description[len(BOOK_MARKER):]
+    if not name or name.strip() != name or len(description) > 350:
+        return None
+    if any(unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp") for char in name):
+        return None
+    return name
+
+
 class _NoRedirect(HTTPRedirectHandler):
     # Repository transfers must be reconnected using the new address.
     # In particular, never forward Authorization to a Location header.
@@ -38,28 +55,28 @@ class _NoRedirect(HTTPRedirectHandler):
 
 def canonical_repository(value):
     if not isinstance(value, str):
-        raise CourseGitHubError("请输入 GitHub 仓库网址或 owner/repo。")
+        raise CourseGitHubError("请输入共享笔记本的 GitHub 链接或 owner/name。")
     value = value.strip()
     if "://" in value:
         try:
             url = urlsplit(value)
         except ValueError as error:
-            raise CourseGitHubError("GitHub 仓库网址无效。") from error
+            raise CourseGitHubError("共享笔记本的 GitHub 链接无效。") from error
         if url.scheme != "https" or url.netloc.lower() != "github.com" or url.query or url.fragment:
-            raise CourseGitHubError("请输入 https://github.com 上的仓库主页。")
+            raise CourseGitHubError("请输入共享笔记本在 https://github.com 上的主页链接。")
         value = url.path.removeprefix("/")
     value = value.removesuffix("/").removesuffix(".git")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_.-]{1,100}", value):
-        raise CourseGitHubError("仓库地址应为 owner/repo 或 GitHub 仓库主页。")
+        raise CourseGitHubError("请输入共享笔记本的 GitHub 主页链接或 owner/name。")
     owner, repo = value.split("/")
     if repo in {".", ".."}:
-        raise CourseGitHubError("GitHub 仓库名称无效。")
+        raise CourseGitHubError("共享笔记本的 GitHub 地址无效。")
     return f"{owner.lower()}/{repo.lower()}"
 
 
 def _sha(value):
     if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{40}", value):
-        raise CourseGitHubError("GitHub 返回了无效的 Git 对象编号。")
+        raise CourseGitHubError("GitHub 返回的版本标识无效，请刷新。")
     return value
 
 
@@ -68,7 +85,7 @@ def _branch(value):
     if (not isinstance(value, str) or not value or len(value) > 1024
             or ".." in value or any(part in {"", "."} for part in value.split("/"))
             or any(ord(c) < 33 or ord(c) == 127 or c in "~^:?*[\\" for c in value)):
-        raise CourseGitHubError("GitHub 默认分支名称无效。")
+        raise CourseGitHubError("GitHub 返回的默认版本位置无效。")
     return value
 
 
@@ -129,15 +146,15 @@ class GitHubAPI:
                                          or error.headers.get("Retry-After") or "rate limit" in detail):
                 message = "已达到 GitHub 请求频率限制，请稍后重试。匿名访问可登录 GitHub 提高额度。"
             elif any(word in detail for word in ("gh006", "gh013", "protected branch", "pull request", "repository rule")):
-                message = "该分支的保护规则禁止直接上传，请使用允许提交的笔记仓库或联系管理员。"
+                message = "这个共享笔记本的保护规则不允许直接更新，请联系管理员。"
             elif status == 401:
                 message = "GitHub 令牌无效或已过期，请重新连接。"
             elif status in (403, 404):
-                message = "找不到仓库或没有访问权限。请确认仓库地址及当前账号或令牌对仓库的访问权限。"
+                message = "找不到共享笔记本或没有访问权限，请核对分享链接及当前 GitHub 账号的权限。"
             elif status in (409, 422):
-                message = "GitHub 拒绝本次操作，分支可能已有新提交。请刷新并比较最新版本后再试。"
+                message = "GitHub 拒绝了此次操作，共享笔记本可能已有更新。请刷新后重试。"
             elif 300 <= status < 400:
-                message = "GitHub 仓库地址已重定向，请重新连接最新的仓库地址。"
+                message = "GitHub 已重定向此地址，请使用共享笔记本的最新分享链接。"
             else:
                 message = f"GitHub 请求失败（HTTP {status}），请稍后重试。"
             raise CourseGitHubError(message, status=status, empty=status == 409 and "empty" in detail) from None
@@ -156,6 +173,9 @@ class GitHubCourse(GitHubAPI):
     def __init__(self, repository, token=""):
         super().__init__(token)
         self.repository = canonical_repository(repository)
+        self.book_name = None
+        self.book_private = None
+        self.book_can_admin = None
         self._note_cache = OrderedDict()
         self._cached_bytes = 0
         self._cache_lock = Lock()
@@ -165,6 +185,13 @@ class GitHubCourse(GitHubAPI):
 
     def tip(self):
         repo = self._request("GET", "")
+        if not isinstance(repo, dict):
+            raise CourseGitHubError("GitHub 返回的共享笔记本信息无效。")
+        self.book_name = shared_book_name(repo)
+        self.book_private = repo["private"] if type(repo.get("private")) is bool else None
+        permissions = repo.get("permissions")
+        admin = permissions.get("admin") if isinstance(permissions, dict) else None
+        self.book_can_admin = admin if type(admin) is bool else None
         branch = _branch(repo.get("default_branch"))
         try:
             ref = self._request("GET", "/git/ref/heads/" + quote(branch, safe="/"))
@@ -223,7 +250,7 @@ class GitHubCourse(GitHubAPI):
             if entry is None:
                 return snap
             if entry.get("type") != "tree":
-                raise CourseGitHubError("笔记同步目录与仓库中的现有文件重名。")
+                raise CourseGitHubError("同步目录与共享笔记本中的现有文件重名。")
             tree = _sha(entry["sha"])
         total = 0
         for item in self._tree(tree, recursive=True):
@@ -250,30 +277,30 @@ class GitHubCourse(GitHubAPI):
                 continue
             total += item["size"]
             if total > MAX_NOTE_TOTAL:
-                raise CourseGitHubError("共享笔记正文总量超过 64 MiB，请拆分笔记仓库。")
+                raise CourseGitHubError("共享笔记正文总量超过 64 MiB，请将内容分到多个共享笔记本。")
             try:
                 note = json.loads(self._note_bytes(sha))
             except (UnicodeError, json.JSONDecodeError, RecursionError) as error:
                 raise CourseGitHubError(f"笔记 {note_id} 的 note.json 无效。") from error
             if not isinstance(note, dict) or note.get("id") != note_id:
-                raise CourseGitHubError(f"仓库中笔记 {note_id} 的 ID 与目录不一致。")
+                raise CourseGitHubError(f"共享笔记本中笔记 {note_id} 的 ID 与目录不一致。")
             snap.notes[note_id] = note
         return snap
 
     def asset(self, snapshot, nid, filename):
         if snapshot.repository != self.repository or (nid, filename) not in snapshot.assets:
-            raise CourseGitHubError("在当前仓库版本中找不到该附件。")
+            raise CourseGitHubError("在共享笔记本的当前版本中找不到该附件。")
         raw = self._blob(snapshot.assets[nid, filename])
         _validate_asset(filename, raw)
         return raw
 
     def push(self, snapshot, changes, assets, message):
         if not self._token:
-            raise CourseGitHubError("请连接可以向该仓库写入的 GitHub 账号或令牌。")
+            raise CourseGitHubError("请使用有权更新此共享笔记本的 GitHub 账号或令牌。")
         if snapshot.repository != self.repository:
-            raise CourseGitHubError("笔记比较结果属于其他仓库，请重新刷新。")
+            raise CourseGitHubError("比较结果属于其他共享笔记本，请刷新。")
         if not isinstance(message, str) or not message.strip() or len(message) > 4096:
-            raise CourseGitHubError("请填写不超过 4096 个字符的提交说明。")
+            raise CourseGitHubError("请填写不超过 4096 个字符的更新说明。")
 
         entries = []
         uploads = []
@@ -281,7 +308,7 @@ class GitHubCourse(GitHubAPI):
             if not isinstance(nid, str) or not NOTE_ID.fullmatch(nid):
                 raise CourseGitHubError("共享笔记 ID 无效。")
             if nid in snapshot.blocked_dirs:
-                raise CourseGitHubError(f"目录 {nid} 与仓库中的现有文件重名。")
+                raise CourseGitHubError(f"目录 {nid} 与共享笔记本中的现有文件重名。")
             path = f"{COURSE_DIR}/{nid}/note.json"
             if note is None:
                 if nid in snapshot.notes:
@@ -290,7 +317,7 @@ class GitHubCourse(GitHubAPI):
                         if owner == nid:
                             entries.append({"path": f"{COURSE_DIR}/{nid}/assets/{name}", "sha": None})
             elif not isinstance(note, dict) or note.get("id") != nid:
-                raise CourseGitHubError("提交的笔记 ID 与目标不符。")
+                raise CourseGitHubError("要更新的笔记 ID 与目标不符。")
             elif note != snapshot.notes.get(nid):
                 raw = (json.dumps(note, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
                 if len(raw) > MAX_BLOB:
@@ -319,7 +346,7 @@ class GitHubCourse(GitHubAPI):
                 "content": base64.b64encode(b"# Shared Fangcun notes\n").decode("ascii"),
             })["commit"]
             if initial.get("parents") != []:
-                raise CourseGitHubError("其他人刚初始化了该仓库，请刷新后重新上传。")
+                raise CourseGitHubError("其他人刚初始化了这个共享笔记本，请刷新后再分享。")
             head, base_tree = _sha(initial["sha"]), _sha(initial["tree"]["sha"])
         for path, raw in uploads:
             result = self._request("POST", "/git/blobs", {
@@ -341,5 +368,5 @@ class GitHubCourse(GitHubAPI):
         ref = self._request("PATCH", "/git/refs/heads/" + quote(branch, safe="/"),
                             {"sha": new_head, "force": False})
         if _sha(ref["object"]["sha"]) != new_head:
-            raise CourseGitHubError("GitHub 分支更新结果不明确，请刷新查看最新版本。")
+            raise CourseGitHubError("GitHub 上的更新结果尚未确认，请刷新共享笔记本查看最新版本。")
         return new_head

@@ -1,19 +1,27 @@
-"""Use the active github.com identity in the official GitHub CLI credential store."""
+"""Choose verified github.com identities from the official CLI credential store."""
 
 import atexit
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import threading
 
 from .course_github import CourseGitHubError, GitHubAPI, canonical_repository
-from .storage import StorageError
+from .paths import default_data_dir
+from .shared_books import shared_book_name
+from .storage import StorageError, atomic_write
 
 
 DEVICE_URL = 'https://github.com/login/device'
 CODE = re.compile(rb'one-time code(?:\s*:\s*|\s+\()([A-Z0-9]{4}-[A-Z0-9]{4})\b', re.I)
+
+
+ACCOUNT = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}')
+SIGNED_IN = re.compile(rb'\bLogged in as ([A-Za-z0-9][A-Za-z0-9_-]{0,99})\s*$')
 
 
 def gh_executable():
@@ -62,6 +70,8 @@ class DeviceLogin:
             [str(executable), 'auth', 'login', '--hostname', 'github.com', '--web'],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **cli_options(executable))
         self.code = ''
+        self.signed_in_as = ''
+        self.finished = threading.Event()
         self.ready = threading.Event()
         self.deadline = threading.Timer(15 * 60, self.stop)
         self.deadline.daemon = True
@@ -76,9 +86,13 @@ class DeviceLogin:
                     if match:
                         self.code = match[1].decode('ascii').upper()
                         self.ready.set()
+                    identity = SIGNED_IN.search(line)
+                    if identity:
+                        self.signed_in_as = identity[1].decode('ascii')
         finally:
             self.process.wait()
             self.deadline.cancel()
+            self.finished.set()
             self.ready.set()
 
     def stop(self):
@@ -90,24 +104,93 @@ class DeviceLogin:
 
 
 class GitHubAccount:
-    def __init__(self, executable=None, *, api_factory=GitHubAPI):
+    def __init__(self, executable=None, *, api_factory=GitHubAPI, data_dir=None):
         self.executable = Path(executable).resolve() if executable else gh_executable()
+        self._choice_file = Path(data_dir if data_dir is not None else default_data_dir()) / 'github-account.json'
         self._api = api_factory
         self._cache_lock = threading.Lock()
         self._identity = ('', '')
         self._device_lock = threading.Lock()
         self._device = None
+        self._attempt = ''
+        self._login_result = None
 
-    def credentials(self):
-        """Internal only: active login and a token to pass directly to GitHubAPI."""
-        if not self.executable:
-            return '', ''
+    def _selected(self):
+        # Re-read on use: multiple app processes can share the same app index.
         try:
-            result = subprocess.run([str(self.executable), 'auth', 'token', '--hostname', 'github.com'],
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                    timeout=10, **cli_options(self.executable))
+            name = json.loads(self._choice_file.read_text(encoding='utf-8'))['login']
+            if isinstance(name, str) and ACCOUNT.fullmatch(name):
+                return name
+        except FileNotFoundError:
+            return ''
+        except (UnicodeError, ValueError, KeyError, TypeError):
+            pass
+        raise StorageError('方寸的 GitHub 账号设置无效，请重新选择账号。')
+
+    def _select(self, name):
+        atomic_write(self._choice_file, json.dumps({'login': name}).encode('utf-8'))
+
+    def _run(self, *args):
+        try:
+            return subprocess.run([str(self.executable), *args], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=15, **cli_options(self.executable))
         except (OSError, subprocess.TimeoutExpired):
             raise StorageError('无法读取本机 GitHub 登录状态，请重试。') from None
+
+    def _known(self):
+        if not self.executable:
+            return []
+        # Select only names, even if future gh versions add sensitive fields.
+        result = self._run('auth', 'status', '--hostname', 'github.com', '--json', 'hosts', '--jq',
+                           '[.hosts["github.com"][]? | .login]')
+        if result.returncode:
+            if not self.credentials()[0]:
+                return []
+            raise StorageError('无法读取 GitHub 账号列表，请检查网络或更新 GitHub CLI。')
+        try:
+            names = json.loads(result.stdout)
+            if not isinstance(names, list) or not all(isinstance(n, str) and ACCOUNT.fullmatch(n) for n in names):
+                raise ValueError
+        except (UnicodeError, ValueError):
+            raise StorageError('GitHub CLI 返回的账号列表无效。') from None
+        return list(dict.fromkeys(names))
+
+    def accounts(self):
+        names = self._known()
+        current, _ = self.credentials()
+        return {'login': current, 'accounts': [{'login': name, 'active': name.casefold() == current.casefold()}
+                                                for name in names]}
+
+    def switch(self, login):
+        if not isinstance(login, str) or not ACCOUNT.fullmatch(login):
+            raise StorageError('请选择有效的 GitHub 账号。')
+        with self._device_lock:
+            if self._device and self._login_result is None:
+                raise StorageError('GitHub 授权正在进行，请完成后切换账号。')
+            name, _ = self._credentials_for(login)
+            if not name:
+                raise StorageError('该账号未登录或授权已失效，请先添加账号。')
+            # Only change Fangcun's preference. Never switch the terminal's
+            # global gh account, even when switching to the same user.
+            try:
+                previous = self._selected()
+            except StorageError:
+                previous = ''
+            if previous != name:
+                self._select(name)
+            return {'available': True, 'login': name, 'profileUrl': 'https://github.com/' + name}
+
+    def credentials(self):
+        """Internal only: validate the token acquired for Fangcun's selected user."""
+        return self._credentials_for(self._selected())
+
+    def _credentials_for(self, requested):
+        if not self.executable:
+            return '', ''
+        args = ['auth', 'token', '--hostname', 'github.com']
+        if requested:
+            args.extend(['--user', requested])
+        result = self._run(*args)
         if result.returncode:
             return '', ''
         raw = result.stdout.strip()
@@ -126,18 +209,24 @@ class GitHubAccount:
                         return '', ''
                     raise
                 name = user.get('login')
-                if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', name):
+                if not isinstance(name, str) or not ACCOUNT.fullmatch(name):
                     raise StorageError('无法识别 GitHub 当前登录账号。')
                 self._identity = (digest, name)
-            return self._identity[1], token
+            name = self._identity[1]
+            if requested and requested.casefold() != name.casefold():
+                raise StorageError('GitHub 凭据与所选账号不符，请重新登录。')
+            return name, token
 
     def info(self):
-        login, _ = self.credentials()
-        result = {'available': bool(self.executable), 'login': login}
-        if login:
-            result['profileUrl'] = 'https://github.com/' + login
-        elif self._device and self._device.process.poll() not in (None, 0):
-            result['loginError'] = '上次 GitHub 登录已取消或过期，请重新登录。'
+        with self._device_lock:
+            login, _ = self.credentials()
+            result = {'available': bool(self.executable), 'login': login}
+            if login:
+                result['profileUrl'] = 'https://github.com/' + login
+            if self._attempt:
+                result.update(loginAttempt=self._attempt, loginPending=self._login_result is None)
+                if self._login_result:
+                    result.update(self._login_result)
         return result
 
     def repositories(self, page=1):
@@ -156,31 +245,72 @@ class GitHubAccount:
             name = row['full_name']
             canonical_repository(name)
             writable = row.get('permissions', {}).get('push') and not row.get('archived') and not row.get('disabled')
-            repositories.append({'fullName': name, 'private': bool(row['private']), 'canPush': bool(writable)})
+            book = shared_book_name(row)
+            repo = {'fullName': name, 'private': bool(row['private']), 'canPush': bool(writable), 'isNotebook': bool(book)}
+            if book:
+                repo['displayName'] = book
+            repositories.append(repo)
         return {'repositories': repositories, 'hasMore': 'rel="next"' in headers.get('Link', '')}
 
-    def login(self):
+    def _complete_login(self, flow, original, previous_choice, adding):
+        flow.finished.wait()
+        try:
+            if flow.process.returncode != 0 or not flow.signed_in_as:
+                raise StorageError('GitHub 登录已取消或过期，请重新登录。')
+            # Match the identity gh actually authorized, without inferring it
+            # from whatever the terminal's active account happens to be now.
+            name, _ = self._credentials_for(flow.signed_in_as)
+            if not name:
+                raise StorageError('GitHub 已结束授权，但没有可用的登录凭据。')
+            if adding and original.casefold() == name.casefold():
+                raise StorageError('此次授权仍是原账号。请在 GitHub 选择另一个账号，再试一次。')
+            with self._device_lock:
+                if self._device is not flow:
+                    return
+                selected = self._selected()
+                if selected.casefold() not in {previous_choice.casefold(), name.casefold()}:
+                    raise StorageError('方寸当前账号已在其他窗口更改。新账号已登录，可在账号列表中选择。')
+                self._select(name)
+                self._login_result = {'authorizedLogin': name}
+        except (StorageError, CourseGitHubError, OSError) as error:
+            with self._device_lock:
+                if self._device is flow:
+                    self._login_result = {'loginError': str(error)}
+
+    def login(self, add_account=False):
+        if type(add_account) is not bool:
+            raise StorageError('添加账号选项无效。')
         if not self.executable:
             raise StorageError('找不到 GitHub CLI，请重新安装方寸或安装官方 GitHub CLI。')
-        name, _ = self.credentials()
-        if name:
-            return {'login': name, 'verificationUrl': '', 'userCode': ''}
         with self._device_lock:
-            if self._device is None or self._device.process.poll() is not None:
+            # Multiple windows share one live OAuth challenge, including while
+            # its final verified username is being persisted.
+            if self._device is None or self._login_result is not None:
+                name, _ = self.credentials()
+                if name and not add_account:
+                    return {'login': name, 'verificationUrl': '', 'userCode': ''}
                 if self._device:
                     atexit.unregister(self._device.stop)
+                # gh activates the newly authorized account in its own store.
+                # Keep Fangcun on the original user until verified completion.
+                # No gh auth switch is attempted; gh has no compare-and-swap
+                # and another terminal may have changed its account meanwhile.
+                previous_choice = self._selected()
+                if name and not previous_choice:
+                    self._select(name)
+                    previous_choice = name
                 try:
                     self._device = DeviceLogin(self.executable)
                 except OSError:
                     raise StorageError('无法启动 GitHub 登录，请重试。') from None
+                self._attempt = secrets.token_hex(12)
+                self._login_result = None
                 atexit.register(self._device.stop)
-            flow = self._device
+                threading.Thread(target=self._complete_login, args=(self._device, name, previous_choice, add_account),
+                                 daemon=True).start()
+            flow, attempt = self._device, self._attempt
         ready = flow.ready.wait(15)
-        if ready and flow.process.poll() == 0:
-            name, _ = self.credentials()
-            if name:
-                return {'login': name, 'verificationUrl': '', 'userCode': ''}
-        if not ready or not flow.code or flow.process.poll() is not None:
+        if not ready or not flow.code:
             flow.stop()
             raise StorageError('未取得 GitHub 设备授权码，请检查网络后重新登录。')
-        return {'login': '', 'verificationUrl': DEVICE_URL, 'userCode': flow.code}
+        return {'login': '', 'verificationUrl': DEVICE_URL, 'userCode': flow.code, 'loginAttempt': attempt}

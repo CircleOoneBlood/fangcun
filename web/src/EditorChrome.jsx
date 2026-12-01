@@ -1,5 +1,5 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {CaretDown,CaretLeft,CaretRight,Plus,Folders,Folder,FolderPlus,FolderOpen,NotePencil,FileText,SidebarSimple,ArrowCounterClockwise,ArrowClockwise,Check,X,MagnifyingGlass,ArrowUpRight,DotsThree,ArrowsDownUp,GearSix,GridFour,GithubLogo} from '@phosphor-icons/react';
+import {CaretDown,CaretLeft,CaretRight,Plus,Folders,Folder,FolderPlus,FolderOpen,NotePencil,FileText,SidebarSimple,ArrowCounterClockwise,ArrowClockwise,Check,X,MagnifyingGlass,ArrowUpRight,DotsThree,ArrowsDownUp,GearSix,GridFour,ShareNetwork} from '@phosphor-icons/react';
 
 export function MenuItems({items,close}){
  return items.map((item,i)=>item.separator?<div key={i} className="menu-divider" role="separator"/>:<button key={item.label} role="menuitem" disabled={item.disabled} className={item.danger?'danger':''} onClick={()=>{close();item.action();}}><span className="menu-item-icon" aria-hidden="true">{item.icon&&<item.icon size={16}/>}</span><span>{item.label}</span>{item.checked!==undefined?<Check size={14} style={{opacity:item.checked?1:0}}/>:item.shortcut&&<small>{item.shortcut}</small>}</button>);
@@ -57,7 +57,7 @@ export function EditorRibbon({sidebar,onSidebar,mode,onMode,onAddNote,onWorkspac
      <path d="m8 5 8 4v4l-2 1v-4"/></svg><span>依赖包</span>
    </button>
   </div>
-  <button className="ribbon-button course-entry" title="GitHub 同步" aria-label="GitHub 同步" onClick={onCourseSync}><GithubLogo size={20}/><span>同步</span></button>
+  <button className="ribbon-button course-entry" title="笔记共享" aria-label="笔记共享" onClick={onCourseSync}><ShareNetwork size={20}/><span>共享</span></button>
   <div className="ribbon-bottom"><button className="ribbon-button" title="撤销 · Ctrl Z" aria-label="撤销" disabled={!canUndo} onClick={onUndo}><ArrowCounterClockwise size={18}/></button><button className="ribbon-button" title="重做 · Ctrl Shift Z" aria-label="重做" disabled={!canRedo} onClick={onRedo}><ArrowClockwise size={18}/></button><button className="ribbon-button" title="设置" aria-label="设置" onClick={onSettings}><GearSix size={20}/></button>{!sidebar&&<button className="ribbon-button" title="打开工作区" aria-label="打开工作区" onClick={onWorkspace}><FolderOpen size={20}/></button>}</div></aside>;
 }
 export function EditorHeader({note,openNotes,onSelect,onClose,onAddNote,saveState,actions,layoutMode,onLayoutMode}){
