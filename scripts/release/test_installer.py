@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from websockets.sync.client import connect
@@ -101,7 +101,6 @@ def verify(exe, directory):
         assert result["stdout"].strip() == "42", result
         image_url = next(output["resources"]["image/png"] for output in result["outputs"]
                          if "image/png" in output.get("resources", {}))
-        from urllib.request import Request
         with urlopen(Request(origin + image_url, headers={"Cookie": cookie}), timeout=5) as response:
             assert response.read(8) == b"\x89PNG\r\n\x1a\n"
     with desktop(exe, directory, env) as (socket, *_):
@@ -110,7 +109,13 @@ def verify(exe, directory):
         assert note["title"] == "中文笔记" and note["pages"][0]["blocks"][0]["source"] == code
         assert rpc(socket, "kernel.outputs", run)["calc"]["stdout"].splitlines()[-1] == "42"
     with subprocess.Popen([exe, "--smoke-test"], env=env, cwd=directory) as smoke:
-        if smoke.wait(timeout=120) != 0:
+        try:
+            status = smoke.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            smoke.kill()
+            smoke.wait(timeout=10)
+            raise RuntimeError("Desktop did not finish its startup and save-on-close check in 120 seconds") from None
+        if status != 0:
             raise RuntimeError("Desktop failed to reopen and close")
         assert json.loads((data / "smoke-saved.json").read_text(encoding="utf-8")) == {"saved": True, "pid": smoke.pid}
     print("Verified native frontend, bundled interpreter, saved Chinese note, persistent kernel and PNG.", flush=True)
