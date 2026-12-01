@@ -27,6 +27,7 @@ from .ai_access import access_info, skill_archive
 from .cli_install import cli_install_command, install_cli
 from .preview_cache import sweep_previews
 from .paths import default_data_dir
+from .course_sync import CourseSync
 
 
 def create_app(data_dir, project_root, port=8765):
@@ -48,6 +49,7 @@ def create_app(data_dir, project_root, port=8765):
                 connections.discard(connection)
 
     kernels = KernelPool(storage, emit)
+    courses = CourseSync(storage, storage_lock)
 
     def allowed(request):
         host = request.headers.get('host', '').split(':')[0]
@@ -66,6 +68,14 @@ def create_app(data_dir, project_root, port=8765):
         return response
 
     async def dispatch(kind, payload):
+        if isinstance(kind, str) and kind.startswith('course.'):
+            if kind == 'course.apply' and any(wid == payload.get('workspaceId') and session.lock.locked()
+                                               for (wid, _), session in kernels.sessions.items()):
+                raise StorageError('工作区内的 Python 正在运行，请结束运行后再同步')
+            result = await courses.request(kind, payload)
+            if kind == 'course.apply':
+                await emit('workspace.changed', {'id': payload['workspaceId'], 'revision': result['revision']})
+            return result
         if kind == 'ai.info':
             return await asyncio.to_thread(access_info, project_root, storage.data_dir, port)
         if kind == 'ai.install-cli':
@@ -221,7 +231,8 @@ def create_app(data_dir, project_root, port=8765):
         })
 
     async def health(request):
-        return JSONResponse({'ok': True, 'version': 1, 'app': 'fangcun', 'dataDir': str(storage.data_dir), 'projectRoot': str(project_root)})
+        return JSONResponse({'ok': True, 'version': 1, 'courseSyncVersion': 1, 'app': 'fangcun',
+                             'dataDir': str(storage.data_dir), 'projectRoot': str(project_root)})
 
     async def clean_previews():
         while True:
@@ -243,7 +254,7 @@ def create_app(data_dir, project_root, port=8765):
     if dist.is_dir():
         routes.append(Mount('/', StaticFiles(directory=dist, html=True), name='web'))
     app = Starlette(routes=routes, lifespan=lifespan)
-    app.state.storage, app.state.kernels = storage, kernels
+    app.state.storage, app.state.kernels, app.state.courses = storage, kernels, courses
     return app
 
 

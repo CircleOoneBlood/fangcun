@@ -25,6 +25,7 @@ import {createDrag} from './drag.js';
 import {fitResize,moveIntoFreeSpace} from './fixed-neighbors.js';
 import {PythonInspector} from './PythonInspector';
 import {WorkspaceManager} from './WorkspaceManager';
+import {CourseSync} from './course/CourseSync';
 import {installLinkNavigation,openDesktopLink,imageReference,noteAssetPath} from './links.js';
 import {useWorkspaces,blankNote,validNote,importNoteData} from './workspaces';
 import {EditorHeader,EditorRibbon,EditorSidebar,EditorNavigation,useSidebarState,NameDialog,FloatingMenu} from './EditorChrome.jsx';
@@ -67,6 +68,7 @@ export function App(){
  const [selectedFolder,setSelectedFolder]=useState('');
  const [fileSelection,setFileSelection]=useState([]),fileAnchor=useRef(null);
  const [workspaceOpen,setWorkspaceOpen]=useState(false);
+ const [courseOpen,setCourseOpen]=useState(false);
  const [imageDialog,setImageDialog]=useState(null);
  const captionHistory=useRef(null);
  const [nameDialog,setNameDialog]=useState(null);
@@ -322,6 +324,20 @@ export function App(){
   setImageJump(null);
  },[imageJump,workspace.id,note.id,pageId]);
 
+ function openCourseSync(){
+  const active=document.activeElement;
+  if(active instanceof HTMLElement && active.closest('.block,.slide-heading'))active.blur();
+  cancelGesture();setEditing(null);setContextMenu(null);setMenu(null);setPageMenu(null);
+  setCourseOpen(true);
+ }
+ function courseApplied(){
+  setHistory([]);setFuture([]);setSelection([]);setSelectedId(null);setFileSelection([]);
+  editorHistory.current=null;titleHistory.current=null;captionHistory.current=null;
+  const current=useWorkspaceStore.getState().data.workspaces.find(w=>w.id===workspace.id);
+  if(!current?.notes.length || current.activeNoteId===null)setNavMode('files');
+  const currentNote=current?.notes.find(n=>n.id===current.activeNoteId);
+  if(currentNote && !currentNote.pages.some(p=>p.id===pageId))setPageId(currentNote.pages[0]?.id || EMPTY_PAGE.id);
+ }
  function toggleLayoutMode(){
   cancelGesture();
   if(document.activeElement instanceof HTMLElement && document.activeElement.closest('.block,.slide-heading'))document.activeElement.blur();
@@ -959,7 +975,7 @@ export function App(){
    <button type="button" aria-label="关闭大图" autoFocus onClick={()=>imageViewer.current.close()}>×</button>
    <img src={previewImage.displaySource||previewImage.source} alt={previewImage.title||previewImage.imageName||'笔记中的图片'}/>
   </dialog>}
-  <div className="app-shell"><EditorNavigation compact={compactNavigation} open={sidebar} mode={navMode} onClose={()=>setSidebar(false)}><EditorRibbon sidebar={sidebar} onSidebar={()=>setSidebar(v=>!v)} mode={navMode} onMode={mode=>{setSidebar(true);setNavMode(mode);}} onAddNote={addNote} onWorkspace={()=>setWorkspaceOpen(true)} onUndo={undo} onRedo={redo} canUndo={history.length>0} canRedo={future.length>0} onSettings={()=>setSettingsOpen(true)}/>
+  <div className="app-shell"><EditorNavigation compact={compactNavigation} open={sidebar} mode={navMode} onClose={()=>setSidebar(false)}><EditorRibbon sidebar={sidebar} onSidebar={()=>setSidebar(v=>!v)} mode={navMode} onMode={mode=>{setSidebar(true);setNavMode(mode);}} onAddNote={addNote} onWorkspace={()=>setWorkspaceOpen(true)} onUndo={undo} onRedo={redo} canUndo={history.length>0} canRedo={future.length>0} onSettings={()=>setSettingsOpen(true)} onCourseSync={openCourseSync}/>
    <EditorSidebar open={sidebar} inspector={sidebar&&['variables','packages'].includes(navMode)?<PythonInspector mode={navMode} workspaceId={workspace.id} noteId={note.id} noteTitle={note.title}/>:null} mode={navMode} onSelectView={view=>{if(view===navMode){setSidebar(false);}else{setNavMode(view);}}} note={note} notes={notes} pageId={page.id} workspace={workspace} Preview={PagePreview} runResults={runs} onSelectPage={navigateSlide} onSelectNote={(n,e,order)=>{selectFile(n,e,order);if(compactNavigation&&!e?.ctrlKey&&!e?.metaKey&&!e?.shiftKey)setSidebar(false);}} onAddPage={notes.length?addPage:addNote} onAddNote={addNote} onRenamePage={renamePage} onCopyPage={copySlide} onPastePage={pasteSlide} onDeletePage={deletePage} onReorderPage={reorderPage} pageActions={pageActions} noteActions={noteActions} onWorkspace={()=>setWorkspaceOpen(true)} folders={workspace.folders||[]} selectedFolder={selectedFolder} onFolder={selectFolder} fileSelection={fileSelection} onFileContext={n=>{if(!fileSelection.includes(n.id))setFileSelection([n.id]);}} onDeleteNote={requestDeleteNotes} onDeleteFolder={requestDeleteFolder} onRenameFolder={renameFolder} onAddFolder={addFolder} onMoveNote={moveNote} width={sidebarWidth} onWidth={setSidebarWidth} onWidthCommit={width=>workspaceState.setView({sidebarWidth:width})}/></EditorNavigation>
    <div className="editor-main" inert={compactNavigation&&sidebar}><EditorHeader note={note} openNotes={openNotes} onSelect={chooseNote} onClose={closeNoteTab} onAddNote={addNote} saveState={saveState} actions={noteMenuActions} layoutMode={layoutMode} onLayoutMode={page!==EMPTY_PAGE?toggleLayoutMode:null}/><div className="workspace">
     <button type="button" className="jump-back-button" aria-label="返回跳转前的位置" aria-keyshortcuts="Alt+["
@@ -1011,6 +1027,7 @@ export function App(){
    if(!contextMenu.deleteTable())showToast('表格内容已变化，请重新打开菜单');
   }},{separator:true},...blockActions(page.blocks.find(b=>b.id===contextMenu.id))]:contextMenu.id?blockActions(page.blocks.find(b=>b.id===contextMenu.id)):blankActions} onClose={()=>setContextMenu(null)}/>}
   {imageDialog&&<ImageInsertDialog initial={page.blocks.find(b=>b.id===imageDialog.replaceId)} figureLabel={`Figure ${page.blocks.filter(b=>b.type==='image').length+1}`} onClose={()=>setImageDialog(null)} onInsert={insertImage}/>}
+  {courseOpen&&<CourseSync key={workspace.id} workspaceId={workspace.id} workspaceName={workspace.name} onApplied={courseApplied} onClose={()=>setCourseOpen(false)}/>}
   {workspaceOpen&&<WorkspaceManager onClose={()=>setWorkspaceOpen(false)}/>}
   {settingsOpen&&<SettingsDialog preferences={preferences} onChange={setPreferences} zoom={zoom} onZoom={setZoom} fileActions={[...noteMenuActions.filter(a=>/^(导入|导出)/.test(a.label)),{id:'recovery',label:'导出未保存的恢复草稿',icon:DownloadSimple,action:exportRecovery}]} onClose={()=>setSettingsOpen(false)}/>}
   {deleteDialog&&<ConfirmDeleteDialog {...deleteDialog} onClose={()=>setDeleteDialog(null)}/>}

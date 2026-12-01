@@ -43,9 +43,11 @@ fn http_json(port: u16, path: &str) -> Option<serde_json::Value> {
 fn same_service(port: u16, data: &Path) -> bool {
     let Some(health) = http_json(port, "/api/health") else { return false; };
     if health.get("ok").and_then(|v| v.as_bool()) != Some(true) { return false; }
-    // Earlier local releases expose the workspace root through /api/session.
-    let info = if health.get("dataDir").is_some() { health } else { match http_json(port,"/api/session") { Some(v)=>v,None=>return false } };
-    info.get("version").and_then(|v|v.as_u64()) == Some(1) && info.get("dataDir").and_then(|v|v.as_str()).map(Path::new) == Some(data)
+    // An older development server can still be listening after an upgrade.
+    health.get("app").and_then(|v| v.as_str()) == Some("fangcun")
+        && health.get("version").and_then(|v| v.as_u64()) == Some(1)
+        && health.get("courseSyncVersion").and_then(|v| v.as_u64()) == Some(1)
+        && health.get("dataDir").and_then(|v| v.as_str()).map(Path::new) == Some(data)
 }
 // The shell names the content-hashed bundles. Give each shell its own WebKit
 // navigation URL so relaunching after an update cannot reuse an older entry.

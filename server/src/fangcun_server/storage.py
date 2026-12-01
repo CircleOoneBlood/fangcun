@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from jsonschema import Draft202012Validator, ValidationError
 
@@ -29,6 +30,88 @@ class StorageError(Exception):
 
 class Conflict(StorageError):
     code = 'conflict'
+
+
+@dataclass
+class PreparedSave:
+    root: Path
+    revision: str
+    writes: dict
+    # Only directories that change ownership or location need these guards.
+    retirements: dict[Path, dict]
+    destinations: dict[Path, tuple | None]
+    folders: list
+    retired_folders: set
+
+
+def _destination_state(folder):
+    if folder.resolve() != folder:
+        raise Conflict('目标笔记路径含链接，请选择其他位置')
+    if not folder.exists():
+        return None
+    if not folder.is_dir() or any(folder.iterdir()):
+        raise Conflict('目标笔记目录已有内容，请先移开原有文件或换一个名称')
+    stat = folder.stat()
+    return stat.st_dev, stat.st_ino
+
+
+def _capture_directory(folder, destination=None, writes=None):
+    """Snapshot copied entries. A second scan checks them after any network wait."""
+    if not folder.is_dir() or folder.resolve() != folder:
+        raise Conflict('原笔记目录已移动或变为链接，请重新载入')
+    manifest = {}
+    pending = [folder]
+    while pending:
+        for path in pending.pop().iterdir():
+            relative = path.relative_to(folder)
+            if path.is_symlink() or path.resolve() != path:
+                raise Conflict('原笔记目录包含链接，请先移开链接再移动或删除笔记')
+            if path.is_dir():
+                pending.append(path)
+                manifest[relative] = None
+                continue
+            if not path.is_file():
+                raise Conflict('原笔记目录含特殊文件，请先移开该文件')
+            if path.name == 'note.json' and path.parent != folder and path.parent.name.endswith('.note'):
+                raise Conflict('笔记目录中嵌套了其他笔记，请先将内层笔记单独移出')
+            with path.open('rb') as stream:
+                if destination is None:
+                    digest = hashlib.file_digest(stream, 'sha256').digest()
+                else:
+                    data = stream.read()
+                    digest = hashlib.sha256(data).digest()
+                    # An already planned note.json contains the new title/layout.
+                    writes.setdefault(destination / relative, data)
+            manifest[relative] = digest
+    return manifest
+
+
+def _cleanup_copied_files(folder, manifest):
+    # If an editor/kernel changed something after the last preflight, leave it
+    # in the original directory. Never recursively remove unrecorded entries.
+    for relative in sorted(manifest, key=lambda path: len(path.parts), reverse=True):
+        path = folder / relative
+        try:
+            if path.resolve() != path:
+                continue
+            digest = manifest[relative]
+            if digest is None:
+                path.rmdir()
+            elif relative != Path('note.json') and path.is_file():
+                with path.open('rb') as stream:
+                    before = os.fstat(stream.fileno())
+                    matches = hashlib.file_digest(stream, 'sha256').digest() == digest
+                after = path.stat()
+                if (matches and os.path.samestat(before, after) and before.st_size == after.st_size
+                        and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns):
+                    path.unlink()
+        except (OSError, RuntimeError):
+            # The transaction succeeded; newly occupied or busy files stay put.
+            continue
+    try:
+        folder.rmdir()
+    except OSError:
+        pass
 
 
 def encode(value):
@@ -145,10 +228,27 @@ class WorkspaceStore:
                 path.unlink(missing_ok=True)
             else:
                 atomic_write(path, base64.b64decode(entry['before']))
+        # Older journals contained only file backups. New ones also undo empty
+        # directories created for those files, so a failed rename is retryable.
+        for relative in entries[0].get('createdDirs', []) if entries else []:
+            directory = contained(root, relative)
+            if directory != root and directory.resolve() == directory:
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
         journal.unlink()
 
     def _commit(self, root, writes):
         entries = [{'path': p.relative_to(root).as_posix(), 'before': base64.b64encode(p.read_bytes()).decode() if p.exists() else None} for p in writes]
+        created = set()
+        for parent in {path.parent for path, content in writes.items() if content is not None}:
+            while parent != root and parent not in created and not parent.exists():
+                created.add(parent)
+                parent = parent.parent
+        if created:
+            entries[0]['createdDirs'] = [p.relative_to(root).as_posix() for p in
+                                         sorted(created, key=lambda path: len(path.parts), reverse=True)]
         journal = root / '.workspace' / 'transaction.json'
         atomic_write(journal, encode(entries))
         try:
@@ -175,12 +275,13 @@ class WorkspaceStore:
             digest.update(path.read_bytes())
         return digest.hexdigest()
 
-    def _read_note(self, workspace_id, root, path):
+    def _read_note(self, workspace_id, root, path, *, portable=False):
         data = json.loads(path.read_text(encoding='utf-8'))
         if data.get('version') != 1 or not isinstance(data.get('pages'), list):
             raise StorageError(f'笔记格式不支持：{path.parent.name}')
         note = {k: copy.deepcopy(v) for k, v in data.items() if k not in ('version', 'pages')}
-        note['path'] = path.parent.relative_to(root).as_posix()
+        if not portable:
+            note['path'] = path.parent.relative_to(root).as_posix()
         note['pages'] = []
         for page in data['pages']:
             blocks = []
@@ -188,7 +289,7 @@ class WorkspaceStore:
                 block = copy.deepcopy(page['blocks'][position['block']])
                 block.update({k: v for k, v in position.items() if k != 'block'})
                 block['id'] = position['block']
-                if block['type'] == 'image' and block['source'].startswith('assets/'):
+                if not portable and block['type'] == 'image' and block['source'].startswith('assets/'):
                     asset = contained(path.parent, block['source'])
                     if not asset.is_file():
                         raise StorageError(f'图片缺失：{asset.name}')
@@ -200,7 +301,7 @@ class WorkspaceStore:
                     if block.get('displaySource', '').startswith('assets/'):
                         display = contained(path.parent, block['displaySource'])
                         block['displaySource'] = f'/api/assets/{workspace_id}/{note["id"]}/{display.name}'
-                if block['type'] == 'markdown':
+                if not portable and block['type'] == 'markdown':
                     block['source'] = _INLINE_DISK_IMAGE.sub(
                         lambda match: match[1] + f'/api/assets/{workspace_id}/{note["id"]}/{Path(match[2]).name}',
                         block['source'],
@@ -315,8 +416,13 @@ class WorkspaceStore:
             return retired[0]
         raise StorageError('笔记不存在')
 
-    def _asset(self, source, workspace_id, note_id):
-        if source.startswith('data:'):
+    def _asset(self, source, workspace_id, note_id, supplied=None):
+        if supplied is not None and source.startswith('assets/'):
+            filename = source.removeprefix('assets/')
+            if (note_id, filename) not in supplied:
+                raise StorageError('共享笔记缺少引用的图片')
+            data, ext = supplied[note_id, filename], filename.rsplit('.', 1)[-1]
+        elif source.startswith('data:'):
             match = re.fullmatch(r'data:image/(png|jpeg|webp|gif);base64,(.*)', source, re.S)
             if not match:
                 raise StorageError('仅支持 PNG、JPEG、WebP 或 GIF 图片')
@@ -339,6 +445,11 @@ class WorkspaceStore:
         return hashlib.sha256(data).hexdigest()[:24] + '.' + ext, data
 
     def save(self, workspace_id, expected_revision, workspace):
+        plan = self.prepare_save(workspace_id, expected_revision, workspace)
+        self.commit_save(plan)
+        return self.load(workspace_id)
+
+    def prepare_save(self, workspace_id, expected_revision, workspace, *, supplied_assets=None):
         try:
             self.validator.validate(workspace)
         except ValidationError as error:
@@ -351,9 +462,8 @@ class WorkspaceStore:
         writes = {}
         seen_paths, seen_ids = set(), set()
         notes = workspace.get('notes', [])
-        incoming_ids = {note['id'] for note in notes}
-        targets = {contained(root, str(PurePosixPath(n.get('path') or '').parent / (safe_name(n['title']) + '.note'))) / 'note.json' for n in notes}
-        cleanup = set()
+        retirements, destinations = {}, {}
+        target_by_id = {}
         for note in notes:
             if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', note['id']):
                 raise StorageError('笔记 ID 无效')
@@ -366,6 +476,7 @@ class WorkspaceStore:
             if '.workspace' in PurePosixPath(relative).parts or folder in seen_paths:
                 raise StorageError('目标文件夹中已有同名笔记')
             seen_paths.add(folder)
+            target_by_id[note['id']] = folder
             disk = {**{k: copy.deepcopy(v) for k, v in note.items() if k not in ('path', 'pages')}, 'version': 1, 'pages': []}
             for page in note['pages']:
                 blocks, layout = {}, []
@@ -376,63 +487,80 @@ class WorkspaceStore:
                         raise StorageError('模块布局超出网格范围')
                     value = {k: copy.deepcopy(v) for k, v in block.items() if k not in ('col', 'row', 'w', 'h')}
                     if block['type'] == 'image':
-                        filename, data = self._asset(block['source'], workspace_id, note['id'])
+                        filename, data = self._asset(block['source'], workspace_id, note['id'], supplied_assets)
                         value['source'] = 'assets/' + filename
                         writes[folder / 'assets' / filename] = data
                         display = block.get('displaySource') or ('/assets/surface-tight.png' if block['source'] == '/assets/surface.png' else None)
                         if display:
-                            display_name, display_data = self._asset(display, workspace_id, note['id'])
+                            display_name, display_data = self._asset(display, workspace_id, note['id'], supplied_assets)
                             value['displaySource'] = 'assets/' + display_name
                             writes[folder / 'assets' / display_name] = display_data
                     elif block['type'] == 'markdown':
                         def store_inline_image(match):
-                            filename, data = self._asset(match[2], workspace_id, note['id'])
+                            filename, data = self._asset(match[2], workspace_id, note['id'], supplied_assets)
                             writes[folder / 'assets' / filename] = data
                             return match[1] + 'assets/' + filename
+                        if supplied_assets is not None:
+                            value['source'] = _INLINE_DISK_IMAGE.sub(store_inline_image, value['source'])
                         value['source'] = _INLINE_PORTABLE_IMAGE.sub(store_inline_image, value['source'])
                     blocks[block['id']] = value
                     layout.append({'block': block['id'], **{k: block[k] for k in ('col', 'row', 'w', 'h')}})
                 disk['pages'].append({**{k: copy.deepcopy(v) for k, v in page.items() if k != 'blocks'}, 'blocks': blocks, 'layout': layout})
             target = folder / 'note.json'
-            if target.exists() and json.loads(target.read_text(encoding='utf-8')).get('id') != note['id'] and json.loads(target.read_text(encoding='utf-8')).get('id') in incoming_ids:
-                raise Conflict('目标笔记路径已被占用')
             writes[target] = encode(disk)
-            previous = current.get(note['id'])
-            if previous and previous != target:
-                # Copy the full folder before retiring its note.json so undo can reuse assets.
-                for asset in previous.parent.rglob('*'):
-                    if asset != previous and asset.is_file() and not asset.is_symlink() and asset.resolve().is_relative_to(previous.parent.resolve()):
-                        writes.setdefault(folder / asset.relative_to(previous.parent), asset.read_bytes())
-                if previous not in targets:
-                    writes[previous] = None
-                    cleanup.add(previous.parent)
-        trash = root / '.workspace' / 'trash' / (str(time.time_ns()))
-        for note_id, path in current.items():
-            if note_id not in seen_ids:
-                for source in path.parent.rglob('*'):
-                    if source.is_file() and not source.is_symlink():
-                        writes[trash / note_id / source.relative_to(path.parent)] = source.read_bytes()
-                if path not in targets:
-                    writes[path] = None
-                    cleanup.add(path.parent)
+
+        # Do not mix an unrelated directory with the incoming note, or remove a
+        # nested, unselected note while retiring its parent.
+        new_dirs = {folder for note_id, folder in target_by_id.items()
+                    if current.get(note_id) != folder / 'note.json'}
+        retiring = {note_id: path for note_id, path in current.items()
+                    if path.parent != target_by_id.get(note_id)}
+        all_dirs = {path.parent for path in current.values()} | seen_paths
+        ancestors = {parent for folder in all_dirs for parent in folder.parents} if new_dirs or retiring else set()
+        for folder in new_dirs:
+            if folder in ancestors or not all_dirs.isdisjoint(folder.parents):
+                raise Conflict('笔记目录不能相互嵌套，请先将内层笔记单独移出')
+            destinations[folder] = _destination_state(folder)
+        trash = root / '.workspace' / 'trash' / str(time.time_ns())
+        for note_id, previous in retiring.items():
+            folder = previous.parent
+            destination = target_by_id.get(note_id)
+            if folder in ancestors:
+                raise Conflict('笔记目录中嵌套了其他笔记，请先将内层笔记单独移出')
+            retirements[folder] = _capture_directory(folder, destination or trash / note_id, writes)
+            writes[previous] = None
         for folder in workspace.get('folders', []):
             if any(part.startswith('.') for part in PurePosixPath(folder).parts):
                 raise StorageError('文件夹不能使用内部保留目录')
-            contained(root, folder).mkdir(parents=True, exist_ok=True)
+            contained(root, folder)
         meta = {k: copy.deepcopy(v) for k, v in workspace.items() if k not in ('notes', 'revision', 'root', 'kind', 'id')}
         meta['name'] = root.name
         meta['noteOrder'] = [n['id'] for n in notes]
         meta['updatedAt'] = int(time.time()*1000)
         writes[root / '.workspace' / 'state.json'] = encode(meta)
-        self._commit(root, writes)
-        for directory in cleanup:
-            shutil.rmtree(directory, ignore_errors=True)
-        for folder in sorted(set(previous_folders) - set(workspace.get('folders', [])), key=len, reverse=True):
+        return PreparedSave(root, expected_revision, writes, retirements, destinations, workspace.get('folders', []),
+                            set(previous_folders) - set(workspace.get('folders', [])))
+
+    def commit_save(self, plan):
+        root = plan.root
+        if self.revision(root) != plan.revision:
+            raise Conflict('磁盘笔记已被修改，请保留当前草稿后重新载入')
+        for folder, manifest in plan.retirements.items():
+            if _capture_directory(folder) != manifest:
+                raise Conflict('原笔记中的附件已改变，请刷新后再移动或删除笔记')
+        for folder, state in plan.destinations.items():
+            if _destination_state(folder) != state:
+                raise Conflict('目标笔记目录已被占用或替换，请重新载入')
+        for folder in plan.folders:
+            contained(root, folder).mkdir(parents=True, exist_ok=True)
+        self._commit(root, plan.writes)
+        for folder, manifest in plan.retirements.items():
+            _cleanup_copied_files(folder, manifest)
+        for folder in sorted(plan.retired_folders, key=len, reverse=True):
             try:
                 contained(root, folder).rmdir()
             except OSError:
                 pass
-        return self.load(workspace_id)
 
     def import_legacy(self, legacy):
         raw = encode(legacy)

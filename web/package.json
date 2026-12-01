@@ -1,12 +1,12 @@
 {
   "name": "@fangcun/web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test tests/drag.test.mjs tests/selection-title.test.mjs tests/editor.test.mjs tests/grid.test.mjs tests/recovery.test.mjs tests/navigation.test.mjs tests/radial-navigation.test.mjs tests/plotly-output.test.mjs"
+    "test": "node --test tests/drag.test.mjs tests/selection-title.test.mjs tests/editor.test.mjs tests/grid.test.mjs tests/recovery.test.mjs tests/navigation.test.mjs tests/radial-navigation.test.mjs tests/plotly-output.test.mjs tests/course-diff.test.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

@@ -17,6 +17,7 @@ def test_desktop_can_identify_the_existing_service(tmp_path):
     with TestClient(create_app(tmp_path/'data',ROOT)) as client:
         health=client.get('/api/health').json()
         assert health['app']=='fangcun'
+        assert health['courseSyncVersion']==1
         assert health['dataDir']==str(tmp_path/'data')
         assert health['projectRoot']==str(ROOT)
 

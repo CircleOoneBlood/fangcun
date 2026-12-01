@@ -52,6 +52,11 @@ jobs:
       - run: npm ci --prefix web
       - run: npm ci --prefix app
       - run: npm run test:web
+      - name: Test course sync and conflict resolution
+        shell: bash
+        run: |
+          python -m pip install pytest pytest-asyncio jsonschema
+          PYTHONPATH=server/src python -m pytest -q server/tests/test_course_*.py
       - name: Prepare relocatable CPython and locked wheels
         run: python scripts/release/build_runtime.py --output app/src-tauri/runtime
       - name: Bundle desktop application

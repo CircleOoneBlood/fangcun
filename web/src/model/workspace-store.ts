@@ -98,13 +98,19 @@ export async function relocateWorkspace(id:string,name?:string,parent?:string) {
   const workspace=await request<Workspace>('workspace.relocate',{id,name,parent});acceptWorkspace(workspace,false);return workspace;
 }
 let refreshing:Promise<void>|undefined;
-export function refreshWorkspaces():Promise<void> {
+export function refreshWorkspaces(fresh=false):Promise<void> {
+  if(fresh && refreshing)return refreshing.catch(()=>{}).then(()=>refreshWorkspaces());
   return refreshing??=(async()=>{
+    const startingRevisions=new Map(revisions);
     const data=await request<FangcunProtocol>('workspace.list');
     const current=useWorkspaceStore.getState().data;
     data.workspaces=data.workspaces.map(w=>{
       const old=current.workspaces.find(x=>x.id===w.id);
-      if(old&&(dirty.has(w.id)||saving.has(w.id)))return {...old,name:w.name,root:w.root};
+      // A save may finish while this list request is in flight. Keep its
+      // acknowledged content until the following refresh reads that revision.
+      if(old && (dirty.has(w.id) || saving.has(w.id) || startingRevisions.get(w.id)!==revisions.get(w.id))) {
+        return {...old,name:w.name,root:w.root};
+      }
       revisions.set(w.id,w.revision!);
       return old?.revision===w.revision?{...old,name:w.name,root:w.root}:w;
     });
@@ -140,12 +146,7 @@ export async function bootstrap() {
 subscribe('workspace.changed',payload=>{
   const event=payload as {id:string;revision:string};
   if(event.revision===revisions.get(event.id)||saving.has(event.id)||dirty.has(event.id))return;
-  request<FangcunProtocol>('workspace.list').then(data=>{
-    let updated=data.workspaces.find(w=>w.id===event.id);if(!updated||dirty.has(event.id))return;
-    updated=structuralShare(useWorkspaceStore.getState().data.workspaces.find(w=>w.id===event.id),updated);
-    revisions.set(updated.id,updated.revision!);
-    useWorkspaceStore.setState(state=>produce(state,draft=>{const i=draft.data.workspaces.findIndex(w=>w.id===updated.id);if(i>=0)draft.data.workspaces[i]=updated;}));
-  }).catch(()=>{});
+  refreshWorkspaces(true).catch(()=>{});
 });
 window.addEventListener('pagehide',recovery);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden') {recovery();for(const id of dirty)flushWorkspace(id).catch(()=>{});}});

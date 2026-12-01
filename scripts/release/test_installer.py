@@ -90,6 +90,8 @@ def verify(exe, directory):
                "col": 0, "w": 16, "h": 10} for i, (key, src) in enumerate([("calc", code), ("plot", plot)])]
     with desktop(exe, directory, env) as (socket, python, origin, cookie):
         workspace = rpc(socket, "workspace.create", {"name": "安装测试", "root": str(directory / "课程 笔记")})
+        course = rpc(socket, "course.status", {"workspaceId": workspace["id"]})
+        assert course == {"repository": "", "selected": [], "authenticated": False}, course
         workspace["notes"] = [{"id": "sample", "title": "中文笔记", "pages": [
             {"id": "page", "title": "计算", "blocks": blocks}]}]
         rpc(socket, "workspace.save", {"id": workspace["id"], "revision": workspace["revision"], "workspace": workspace})

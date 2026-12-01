@@ -60,7 +60,9 @@ export async function request<T>(type: string, payload: Record<string, unknown> 
   await connect();
   return new Promise<T>((resolve,reject) => {
     const id = crypto.randomUUID();
-    const timer = setTimeout(() => {pending.delete(id);reject(new ApiError('请求超时，当前编辑仍保留'));},type === 'kernel.run' ? 330000 : 60000);
+    const timeout = type === 'course.apply' ? 600000 : type === 'kernel.run' ? 330000 :
+      ['course.connect','course.preview','course.image'].includes(type) ? 180000 : 60000;
+    const timer = setTimeout(() => {pending.delete(id);reject(new ApiError('请求超时，当前编辑仍保留'));},timeout);
     pending.set(id,{resolve: result => resolve(result as T),reject,timer});
     socket!.send(JSON.stringify({id,type,payload}));
   });
