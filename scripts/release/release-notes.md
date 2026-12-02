@@ -1,9 +1,17 @@
-**笔记共享**支持创建自己的共享笔记本，或用链接加入他人的笔记本。勾选笔记即可查看修改、分享笔记和获取更新。点当前用户名可以换账号。[使用说明](https://github.com/CircleOoneBlood/fangcun#笔记共享)
+方寸 v0.3.0 加入了「笔记共享」。你可以创建中文名称的公开或私密共享笔记本，勾选要分享的笔记，按页和 Block 查看两份修改，并逐项决定保留哪个版本。[笔记共享使用说明](https://github.com/CircleOoneBlood/fangcun/blob/v0.3.0/README.md#笔记共享)
 
-适用于 x86-64 电脑。安装包含 Python、Jupyter 内核、NumPy、Matplotlib 和 Plotly。
+- 阅读公开笔记本无需邀请或登录。在「笔记共享 → 打开已有笔记本」粘贴加入链接，勾选笔记并点「获取更新」，即可下载到本地。私密笔记本需先接受邀请。
+- 方寸默认使用本机已登录的 GitHub 账号。点当前用户名可切换账号或登录其他账号。
+- 左侧显示工作区时，点击笔记正文、公式、代码或图片，会切换到当前笔记的幻灯片列表。
 
-- Windows 11：下载 `windows-x64.exe`，双击安装后从开始菜单打开 Fangcun。
-- Ubuntu 22.04 / 24.04：下载文件名含对应 Ubuntu 版本的 `.deb`，在下载目录运行 `sudo apt install ./Fangcun-*.deb`（该目录只保留所选版本的方寸安装包）。APT 会安装所需系统库。
-- 初次打开时创建工作区，添加一个 Python Block，输入 `print(6 * 7)` 并点击运行，应该看到 `42`。
+## 安装
 
-`SHA256SUMS` 包含这三个安装包的 SHA-256。
+三个安装包均适用于 x86-64 电脑，自带 Python、Jupyter 内核、NumPy、Matplotlib、Plotly 和用于账号登录的 GitHub CLI。
+
+| 系统 | 下载和安装 |
+| --- | --- |
+| Windows 11 | 下载 `Fangcun-0.3.0-windows-x64.exe`，双击安装，从开始菜单打开 Fangcun。此版未签署 Windows 代码签名。 |
+| Ubuntu 22.04 | 在下载目录运行 `sudo apt install ./Fangcun-0.3.0-ubuntu-22.04-amd64.deb`。 |
+| Ubuntu 24.04 | 在下载目录运行 `sudo apt install ./Fangcun-0.3.0-ubuntu-24.04-amd64.deb`。 |
+
+`SHA256SUMS` 提供三个安装包的 SHA-256 校验值。
